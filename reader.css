@@ -725,9 +725,6 @@ a.wl-missing { color: var(--muted); border-bottom-style: dashed; }
 .task-quote { width: 100%; margin: 2px 0 0 26px; }
 .task-quote p { margin: 0; }
 
-
-}
-
 /* Narrow screens: one-row toolbar that scrolls instead of wrapping (a wrapped
    toolbar pushed content under it), and a status dot instead of text. */
 @media (max-width: 1000px) {

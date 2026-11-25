@@ -158,12 +158,12 @@ try {
   await page.waitForSelector('#action-bar:not(.hidden)');
   const menu = (await page.locator('#action-bar .action-btn').allTextContents()).join('|');
   await clickAction(page, 'Explain');
-  // Explain asks what to explain first; the request carries the question, the passage and the whole paper.
+  // Explain asks what to explain first; the request carries the question, the passage and where it is, not the whole paper.
   await page.fill('dialog textarea', 'Why do gradients vanish here?');
   await page.click('dialog button[value="ok"]');
   await page.waitForSelector('#toast.error');
-  check('explain sends the question, the passage and the full paper',
-    lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && /<paper>\n\[p\. 1\][\s\S]*\[p\. 3\]/.test(lastExplain), lastExplain.slice(0, 300));
+  check('explain sends the question, the passage and its page, not the whole paper',
+    lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && lastExplain.includes('It is on page 1 of 3.') && !lastExplain.includes('Glorot and Bengio'), lastExplain.slice(0, 300));
   check('selection menu is Highlight, Explain, Comment, Card', menu === 'Highlight|Explain|Comment|Card', menu);
   await wait(300);
   await page.click('#toggle-panel');

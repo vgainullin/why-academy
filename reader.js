@@ -1729,7 +1729,7 @@ function friendlyError(e) {
 function paperMaterial(anno) {
   return withPaper(anno.data.docId, async view => ({
     context: await view.contextFor(anno.data.page, anno.data.quote),
-    paper: await view.fullText(),
+    where: `page ${anno.data.page} of ${view.numPages}`,
     image: anno.data.type === 'region' ? await view.regionImage(anno.data.page, anno.data.rects[0]) : null,
   }));
 }

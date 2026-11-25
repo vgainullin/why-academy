@@ -546,6 +546,10 @@ a.wl-missing { color: var(--muted); border-bottom-style: dashed; }
 .explain-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 8px; }
 .explain-card h3 { font-size: 1rem; }
 .explain-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.followup { margin-top: 12px; padding-left: 12px; border-left: 3px solid var(--accent); }
+.followup-q { font-weight: 600; margin-bottom: 4px; }
+.followup-form { display: flex; gap: 8px; margin-top: 12px; }
+.followup-form input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
 .source { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
 .task-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--block-bg); }
 .task-row input { width: 18px; height: 18px; }

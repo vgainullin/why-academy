@@ -26,7 +26,7 @@ import { PdfView, readPdfInfo } from './lib/vault/pdf-view.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
-import { explainPassage, equationToLatex, draftCard } from './lib/vault/ai.js';
+import { explainPassage, answerFollowUp, equationToLatex, draftCard } from './lib/vault/ai.js';
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
@@ -1711,6 +1711,56 @@ function friendlyError(e) {
   return msg;
 }
 
+// What the model needs from the paper about a mark: the text around it, and
+// the picture of a region.
+function paperMaterial(anno) {
+  return withPaper(anno.data.docId, async view => ({
+    context: await view.contextFor(anno.data.page, anno.data.quote),
+    image: anno.data.type === 'region' ? await view.regionImage(anno.data.page, anno.data.rects[0]) : null,
+  }));
+}
+
+// Follow-up questions on an explanation. asking: the question being answered;
+// unsentAsk: a question whose answer failed, put back in the box to retry.
+// shortcut: an answer in flight is lost on reload (the question too), store a pending follow-up if that hurts
+const asking = new Map(); // taskId -> question
+const unsentAsk = new Map(); // taskId -> question
+
+async function askFollowUp(taskId, question) {
+  const task = store.get(taskId);
+  if (!task || asking.has(taskId)) return;
+  const anno = store.get(task.data.annoId);
+  const doc = anno && store.get(anno.data.docId);
+  asking.set(taskId, question);
+  unsentAsk.delete(taskId);
+  renderStudy();
+  try {
+    if (!anno) throw new Error('The marked passage was deleted');
+    const answer = await answerFollowUp({
+      docTitle: doc ? doc.data.title : '',
+      quote: anno.data.quote || anno.data.latex,
+      ...(await paperMaterial(anno)),
+      explanation: task.data.explanation,
+      followups: task.data.followups,
+      question,
+      onDelta: text => {
+        liveText.set(taskId + ':f', text);
+        showLiveText();
+      },
+    });
+    const now = store.get(taskId);
+    if (now) await store.update(taskId, { followups: [...(now.data.followups || []), { q: question, a: answer }] });
+  } catch (e) {
+    console.error('Follow-up failed', e);
+    unsentAsk.set(taskId, question);
+    toast('Follow-up failed: ' + friendlyError(e), true);
+  } finally {
+    asking.delete(taskId);
+    liveText.delete(taskId + ':f');
+    if (state.view === 'study' && !state.review) renderStudy();
+  }
+}
+
 async function generateExplanation(taskId) {
   if (explaining.has(taskId) || !store.get(taskId)) return;
   explaining.add(taskId);
@@ -1720,10 +1770,7 @@ async function generateExplanation(taskId) {
   try {
     await store.update(taskId, { pending: Date.now(), error: undefined });
     if (!anno) throw new Error('The marked passage was deleted');
-    const { context, image } = await withPaper(anno.data.docId, async view => ({
-      context: await view.contextFor(anno.data.page, anno.data.quote),
-      image: anno.data.type === 'region' ? await view.regionImage(anno.data.page, anno.data.rects[0]) : null,
-    }));
+    const { context, image } = await paperMaterial(anno);
     const explanation = await explainPassage({
       docTitle: doc ? doc.data.title : '',
       quote: anno.data.quote || anno.data.latex,
@@ -1736,7 +1783,8 @@ async function generateExplanation(taskId) {
     });
     // The task may have been undone while the model was writing.
     if (!store.get(taskId)) return;
-    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined });
+    // Follow-up questions were about the old explanation.
+    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined, followups: undefined });
     toast('Explanation ready in Study');
   } catch (e) {
     console.error('Explanation failed', e);
@@ -2454,6 +2502,11 @@ function explanationCard(t, archived) {
   const savedNote = t.data.noteId && store.get(t.data.noteId);
   el.innerHTML = `<div class="explain-head"><h3></h3>${sourceLink(t)}</div>
     <div class="explain-body md-view"></div>
+    <div class="followups"></div>
+    <form class="followup-form">
+      <input type="text" name="q" maxlength="2000" autocomplete="off" placeholder="Ask a follow-up question" aria-label="Ask a follow-up question">
+      <button class="btn btn-secondary">Ask</button>
+    </form>
     <div class="explain-foot">
       <button class="btn btn-primary" data-act="done">I understand it now</button>
       ${savedNote ? `<a class="chip" href="#note=${savedNote.id}">Saved as note</a>` : '<button class="btn btn-secondary" data-act="note">Save as note</button>'}
@@ -2463,6 +2516,31 @@ function explanationCard(t, archived) {
   el.querySelector('h3').textContent = t.data.text;
   fillSourceLabels(el, t);
   el.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation || '', resolveLink);
+  const thread = el.querySelector('.followups');
+  const pending = asking.get(t.id);
+  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : [])]) {
+    const item = document.createElement('div');
+    item.className = 'followup';
+    item.innerHTML = '<p class="followup-q"></p><div class="md-view"></div>';
+    item.querySelector('p').textContent = f.q;
+    const answer = item.querySelector('div');
+    if (f.a) answer.innerHTML = renderMarkdown(f.a, resolveLink);
+    else {
+      answer.dataset.live = t.id + ':f';
+      answer.innerHTML = liveText.has(t.id + ':f')
+        ? renderMarkdown(liveText.get(t.id + ':f'), resolveLink)
+        : `<p class="muted" data-wait="${Date.now()}">Waiting for the model...</p>`;
+    }
+    thread.appendChild(item);
+  }
+  const askForm = el.querySelector('.followup-form');
+  askForm.q.value = unsentAsk.get(t.id) || '';
+  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || explainState(t) === 'writing';
+  askForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const q = askForm.q.value.trim();
+    if (q) askFollowUp(t.id, q);
+  });
   if (archived) {
     const done = el.querySelector('[data-act="done"]');
     done.dataset.act = 'reopen';
@@ -2495,7 +2573,8 @@ function explanationCard(t, archived) {
         const title = await promptDialog('Note title', suggested);
         if (!title) return;
         const ref = t.data.annoId ? `\n\nSource: [[@${t.data.annoId}]]` : '';
-        const note = await store.create('note', { title, blocks: [{ id: newId(), type: 'md', text: t.data.explanation + ref }] });
+        const asked = (t.data.followups || []).map(f => `\n\n**Q: ${f.q}**\n\n${f.a}`).join('');
+        const note = await store.create('note', { title, blocks: [{ id: newId(), type: 'md', text: t.data.explanation + asked + ref }] });
         // Saving is not understanding: the explanation stays to read.
         await store.update(t.id, { noteId: note.id });
         toast('Saved as a note. The explanation stays here until you mark it understood.');

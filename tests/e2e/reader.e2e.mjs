@@ -51,6 +51,11 @@ await ctx.route('https://openrouter.ai/**', async route => {
     reply = 'FRONT:\nDrafted question?\nBACK:\nDrafted answer.';
   } else if (text.includes('FRONT:')) reply = 'FRONT:\nWhy is $\\operatorname{Var}(q \\cdot k / \\sqrt{d_k}) = 1$ with $\\delta_{ij}$?\nBACK:\nVar scales by $1/d_k$.';
   else if (text.includes('not yet understood')) reply = '1. **In plain terms** - saturation.';
+  else if (text === 'Why does it saturate?') {
+    // A follow-up carries the marked part, the explanation, then the question.
+    const roles = body.messages.map(m => m.role).join(' ');
+    reply = roles === 'system user assistant user' && body.messages[2].content.includes('In plain terms') ? 'Large logits flatten the gradient.' : 'BAD THREAD ' + roles;
+  }
   if (body.stream) {
     // Server-sent events, in pieces, like OpenRouter.
     const pieces = reply.match(/.{1,6}/gs) || [''];
@@ -318,6 +323,13 @@ try {
   await page.click('.task-row [data-gen]');
   await page.waitForSelector('.explain-card', { timeout: 15000 });
   check('explain retried from Study without leaving it', (await page.evaluate(() => location.hash)) === '#study');
+  await page.fill('.explain-card .followup-form input', 'Why does it saturate?');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.waitForFunction(() => /flatten the gradient/.test(document.querySelector('.explain-card .followup')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  const thread = await page.locator('.explain-card .followups').textContent();
+  check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
+  check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
+  await shot('followup');
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

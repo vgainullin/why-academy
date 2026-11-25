@@ -41,7 +41,6 @@ const PEN_WIDTHS = {
   thick: { pen: 0.0046, highlighter: 0.024 },
 };
 const PEN_SIZES = ['fine', 'medium', 'thick'];
-const TASK_LABELS = { todo: 'Follow-up', explain: 'Explain', derive: 'Derive', question: 'Question' };
 const COLOR_NAMES = {
   '#1f2937': 'Black', '#2563eb': 'Blue', '#dc2626': 'Red', '#059669': 'Green',
   '#fde047': 'Yellow', '#86efac': 'Green', '#f9a8d4': 'Pink', '#93c5fd': 'Blue',
@@ -438,7 +437,6 @@ function parseHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.has('doc')) return { view: 'doc', id: h.get('doc'), page: +h.get('p') || null, anno: h.get('a'), q: h.get('q') };
   if (h.has('note')) return { view: 'note', id: h.get('note') };
-  if (h.has('brief')) return { view: 'brief', id: h.get('brief') };
   if (h.has('study')) return { view: 'study', task: h.get('t') };
   return { view: 'empty' };
 }
@@ -455,7 +453,7 @@ async function route() {
   const dlg = $('#dialog');
   if (dlg.open) dlg.close('cancel');
   const exists = id => (r.view === 'note' ? (store.get(id) && !isTrashed(store.get(id))) || pendingNotes.has(id) || noteBackup(id) : liveDoc(id));
-  if ((r.view === 'doc' || r.view === 'note' || r.view === 'brief') && !exists(r.id)) {
+  if ((r.view === 'doc' || r.view === 'note') && !exists(r.id)) {
     const trashedDoc = isTrashed(store.get(r.id)) ? store.get(r.id) : null;
     if (trashedDoc) {
       const target = location.hash;
@@ -490,9 +488,6 @@ async function route() {
   } else if (r.view === 'note' && exists(r.id)) {
     openNoteView(r.id);
     if (pendingNotes.has(r.id)) $('#note-root .note-title')?.focus();
-  } else if (r.view === 'brief' && liveDoc(r.id)) {
-    showView('brief');
-    renderBrief(r.id);
   } else if (r.view === 'study') {
     showView('study');
     if (state.review && state.review.done) state.review = null;
@@ -517,7 +512,7 @@ function showView(view) {
   if (state.view === 'note' && view !== 'note') closeNoteView();
   if (state.view === 'doc' && view !== 'doc') closeDoc();
   state.view = view;
-  for (const v of ['empty', 'doc', 'note', 'study', 'brief']) $('#view-' + v).classList.toggle('hidden', v !== view);
+  for (const v of ['empty', 'doc', 'note', 'study']) $('#view-' + v).classList.toggle('hidden', v !== view);
   $('#panel').classList.toggle('hidden', !(state.panelOpen && (view === 'doc' || view === 'note')));
   const titles = { empty: '', study: 'Study' };
   if (view in titles) $('#view-title').textContent = titles[view];
@@ -594,11 +589,11 @@ function search(q) {
     else if (it.kind === 'note') { text = it.data.title + '\n' + noteText(it); label = 'Note'; href = '#note=' + it.id; }
     else if (it.kind === 'anno') { text = it.data.quote + ' ' + (it.data.comment || ''); label = 'p. ' + it.data.page; href = `#doc=${it.data.docId}&a=${it.id}`; }
     else if (it.kind === 'card') { text = it.data.front + ' ' + it.data.back; label = 'Card'; href = markHref(it) || '#study'; }
-    else if (it.kind === 'task') {
+    else if (it.kind === 'task' && it.data.type === 'explain') {
       text = it.data.text + ' ' + (it.data.explanation || '');
-      label = TASK_LABELS[it.data.type];
+      label = 'Explain';
       // Study lists explanations, and open explain tasks; a closed one with nothing to read goes to its passage.
-      const inStudy = it.data.type === 'explain' && (it.data.explanation || it.data.status !== 'done');
+      const inStudy = it.data.explanation || it.data.status !== 'done';
       href = inStudy || !markHref(it) ? '#study&t=' + it.id : markHref(it);
     }
     else continue;
@@ -980,7 +975,8 @@ async function openDoc(docId, page, annoId, query) {
 function itemsByAnno() {
   const map = new Map();
   for (const it of store.all()) {
-    if ((it.kind !== 'card' && it.kind !== 'task') || !it.data.annoId) continue;
+    // Tasks are explanations; older vaults also hold follow-up, question and derive tasks, which are no longer shown.
+    if (!it.data.annoId || !(it.kind === 'card' || (it.kind === 'task' && it.data.type === 'explain'))) continue;
     if (!map.has(it.data.annoId)) map.set(it.data.annoId, []);
     map.get(it.data.annoId).push(it);
   }
@@ -992,19 +988,17 @@ function refreshDocOverlays() {
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
-    const labels = linked.map(it => (it.kind === 'card' ? 'Card' : TASK_LABELS[it.data.type]));
+    const labels = linked.map(it => (it.kind === 'card' ? 'Card' : 'Explain'));
     const details = linked.map(it => (it.kind === 'card'
       ? 'Card: ' + snippet(it.data.front, 60)
-      : TASK_LABELS[it.data.type] + ': ' + snippet(it.data.text.replace(/^Explain:\s*/, ''), 60)));
+      : 'Explain: ' + snippet(it.data.text.replace(/^Explain:\s*/, ''), 60)));
     let marker = labels.map(l => l[0]).join('');
     if (a.data.status === 'unclear') marker = '?' + marker;
-    if (a.data.brief) marker += 'B';
     // Regions have no text to tap: a small tag shows they are marks.
     if (!marker && a.data.type === 'region') marker = 'Eq';
     const markerTitle = [
       a.data.status === 'unclear' ? 'Not understood yet' : a.data.status === 'understood' ? 'Understood' : '',
       ...details,
-      a.data.brief ? 'In the Brief' : '',
       a.data.comment ? 'Comment: ' + a.data.comment : '',
     ].filter(Boolean).join('\n');
     return { ...a, marker, markerTitle };
@@ -1117,7 +1111,7 @@ async function paperDialog(docId) {
   dlg.innerHTML = `<form method="dialog" class="dialog-form">
       <h3>Paper</h3>
       <label>Title <input type="text" name="title" maxlength="500"></label>
-      <label>Authors <input type="text" name="authors" maxlength="2000" placeholder="As they should appear in the Brief"></label>
+      <label>Authors <input type="text" name="authors" maxlength="2000"></label>
       <p class="muted paper-meta"></p>
       <button type="button" class="btn btn-secondary" data-export>Export with annotations</button>
       <div class="dialog-actions">
@@ -1269,16 +1263,6 @@ function wireSplitHandle() {
   });
 }
 
-// The note that "To notebook" writes into: the open side notebook, else the
-// paper's notebook.
-async function notebookTarget() {
-  if (state.notebookOpen && sideEditor.noteId) return sideEditor;
-  state.notebookOpen = true;
-  localStorage.setItem('reader.notebook', '1');
-  await applyNotebook();
-  return sideEditor;
-}
-
 // ── Selection, regions and actions ──
 
 function currentSelectionTarget() {
@@ -1306,60 +1290,30 @@ const ACTIONS = {
   anno: ['readexp', 'explain', 'comment', 'card', 'delete'],
 };
 const ACTION_LABELS = {
-  highlight: 'Highlight', comment: 'Comment', notebook: 'To notebook', card: 'Card', explain: 'Explain',
-  todo: 'Follow-up', question: 'Question', link: 'Copy link', eqcard: 'Equation card', latex: 'LaTeX to notebook',
-  derive: 'Re-derive', delete: 'Delete', unclear: 'Not clear yet', understood: 'Understood', readexp: 'Read explanation',
-  pin: 'Add to Brief', unpin: 'Remove from Brief',
+  highlight: 'Highlight', comment: 'Comment', card: 'Card', explain: 'Explain', eqcard: 'Equation card',
+  delete: 'Delete', readexp: 'Read explanation',
 };
-// Shown at once; the rest wait behind More (tester feedback #18: too many options).
-const PRIMARY_ACTIONS = new Set(['readexp', 'highlight', 'explain', 'comment', 'card', 'eqcard', 'delete']);
 
 function showActions(target) {
   state.target = target;
   const bar = $('#action-bar');
   bar.innerHTML = '';
-  bar.classList.remove('expanded');
   if (target.kind === 'anno') {
     const head = document.createElement('div');
     head.className = 'action-head';
     head.textContent = target.anno.data.type === 'region' ? `Region, p. ${target.anno.data.page}` : '“' + snippet(target.anno.data.quote, 80) + '”';
     bar.appendChild(head);
   }
-  const status = target.kind === 'anno' ? target.anno.data.status : null;
-  // A saved region keeps the equation actions it had when new.
+  // A saved region keeps the equation card it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
-  const actions = isSavedRegion
-    ? ['readexp', 'explain', 'comment', 'eqcard', 'delete']
-    : ACTIONS[target.kind];
-  const extras = [];
-  let shown = 0;
-  for (const act of actions) {
-    if ((act === 'unclear' && status === 'unclear') || (act === 'understood' && status !== 'unclear')) continue;
+  for (const act of isSavedRegion ? ['readexp', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
     if (act === 'readexp' && !explanationFor(target.anno.id)) continue;
-    const pinned = target.kind === 'anno' && target.anno.data.brief;
-    if ((act === 'pin' && pinned) || (act === 'unpin' && !pinned)) continue;
-    const primary = PRIMARY_ACTIONS.has(act) && shown < 5;
-    if (primary) shown++;
     const b = document.createElement('button');
-    b.className = 'action-btn' + (act === 'delete' ? ' danger' : '') + (primary ? '' : ' more');
+    b.className = 'action-btn' + (act === 'delete' ? ' danger' : '');
     b.textContent = ACTION_LABELS[act];
     b.addEventListener('pointerdown', e => e.preventDefault()); // keep the text selection
     b.addEventListener('click', () => runAction(act).catch(e => reportError(ACTION_LABELS[act] + ' failed', e)));
-    if (primary) bar.appendChild(b);
-    else extras.push(b);
-  }
-  if (extras.length) {
-    const more = document.createElement('button');
-    more.className = 'action-btn more-toggle';
-    more.textContent = 'More';
-    more.addEventListener('pointerdown', e => e.preventDefault());
-    more.addEventListener('click', () => {
-      bar.classList.add('expanded');
-      more.remove();
-      positionBar(target);
-    });
-    bar.appendChild(more);
-    bar.append(...extras);
+    bar.appendChild(b);
   }
   const recolor = target.kind === 'anno' && target.anno.data.type === 'highlight';
   if (target.kind === 'selection' || recolor) {
@@ -1528,79 +1482,17 @@ async function runActionNow(act) {
   const p = pendingAnno(target);
   hideActions();
   const quote = p.anno.data.quote;
-  const regionLatex = async () => p.anno.data.latex
-    || equationToLatex(await state.pdf.regionImage(page, p.anno.data.rects[0]));
 
-  if (act === 'pin' || act === 'unpin') {
-    const pin = act === 'pin';
-    const anno = await commitAnno(p, { brief: pin });
-    toast(pin ? 'Added to the Brief' : 'Removed from the Brief');
-    if (pin) ensureRegionLatex(anno);
-  } else if (act === 'highlight') {
+  if (act === 'highlight') {
     await commitAnno(p);
-  } else if (act === 'unclear' || act === 'understood') {
-    const anno = await commitAnno(p, { status: act });
-    ensureRegionLatex(anno);
-    // Understanding a passage also settles its explanations.
-    if (act === 'understood') {
-      for (const t of store.all('task').filter(t => t.data.type === 'explain' && t.data.annoId === anno.id && t.data.status !== 'done')) {
-        await trackedUpdate(t.id, { status: 'done' });
-      }
-    }
-    toast(act === 'unclear' ? 'Marked as not clear yet: it is listed in the Brief and the Marks panel' : 'Marked as understood');
   } else if (act === 'comment') {
     const text = await promptDialog('Comment', p.anno.data.comment || '', { multiline: true, placeholder: 'Margin note for this passage', context: quote, maxLength: 50_000 });
     if (text !== null) await commitAnno(p, { comment: text });
-  } else if (act === 'link') {
-    const anno = await commitAnno(p);
-    const link = `[[@${anno.id}]]`;
-    try {
-      await navigator.clipboard.writeText(link);
-      toast('Copied ' + link + ': paste it into any note');
-    } catch (e) {
-      await promptDialog('Copy this link into a note', link);
-    }
-  } else if (act === 'notebook') {
-    const anno = await commitAnno(p);
-    const ed = await notebookTarget();
-    ed.appendMarkdown(`> ${quote.replace(/\n/g, ' ')}\n> [[@${anno.id}|p. ${page}]]\n\n`);
-  } else if (act === 'latex') {
-    toast('Reading the equation...');
-    const latex = await regionLatex();
-    const anno = await commitAnno(p, { latex });
-    const ed = await notebookTarget();
-    ed.appendMarkdown(`$$${latex}$$\n[[@${anno.id}|p. ${page}]]\n\n`);
   } else if (act === 'card' || act === 'eqcard') {
     await cardDialog(p, act === 'eqcard' || isRegion);
   } else if (act === 'explain') {
     const question = await askWhatToExplain(quote || `Region on p. ${page}`);
     if (question !== null) await createExplainTask(await commitAnno(p), isRegion, question);
-  } else if (act === 'derive') {
-    toast('Reading the equation...');
-    const latex = await regionLatex();
-    const anno = await commitAnno(p, { latex });
-    await trackedCreate('task', { text: `Re-derive: $${latex}$`, type: 'derive', status: 'open', docId: state.docId, annoId: anno.id });
-    const ed = await notebookTarget();
-    ed.draft.blocks.push(
-      { id: newId(), type: 'md', text: `**Derive** [[@${anno.id}|p. ${page}]]\n\n$$${latex}$$\n\nWrite each step below, then *Check with SymPy*.` },
-      { id: newId(), type: 'ink', aspect: 0.75, strokes: [] },
-    );
-    ed.saveSoon();
-    ed.render();
-  } else if (act === 'todo' || act === 'question') {
-    const label = act === 'todo' ? 'Follow-up task' : 'Question for journal club';
-    // The passage is shown above the field; the field is for your words.
-    const entered = await promptDialog(label, '', {
-      multiline: true,
-      enterSaves: true,
-      context: quote || `Region on p. ${page}`,
-      placeholder: act === 'question' ? 'What do you want to ask? (empty: discuss this passage)' : 'What to follow up on (empty: just this passage)',
-    });
-    const text = entered === '' ? (act === 'todo' ? 'Follow up: ' : 'Discuss: ') + snippet(quote || 'region on p. ' + page, 80) : entered;
-    if (text) {
-      const anno = await commitAnno(p);
-      await trackedCreate('task', { text, type: act, status: 'open', docId: state.docId, annoId: anno.id });
-    }
   }
 }
 
@@ -1624,7 +1516,7 @@ function showExplanation(t) {
 }
 
 // A region you work with (pin, rate, explain) gets its LaTeX read in the
-// background, so the Marks panel and the Brief can show which equation it is.
+// background, so the Marks panel can show which equation it is.
 function ensureRegionLatex(anno) {
   if (anno.data.type !== 'region' || anno.data.latex || !state.pdf || state.docId !== anno.data.docId) return;
   if (C.handwriteBackend() === 'openrouter' && !C.openrouterApiKey()) return;
@@ -2329,7 +2221,7 @@ function renderDocPanel(panel) {
     const items = linked.filter(it => it.data.annoId === a.id);
     li.innerHTML = `<div class="mark-page">p. ${a.data.page}</div><div class="mark-quote"></div>
       ${a.data.comment ? '<div class="mark-comment"></div>' : ''}
-      <div class="mark-items">${a.data.status ? `<span class="tag tag-${a.data.status}">${a.data.status === 'unclear' ? 'Not clear yet' : 'Understood'}</span>` : ''}${items.map(it => `<span class="tag tag-${it.kind === 'card' ? 'card' : it.data.type} ${it.data.status === 'done' ? 'done' : ''}">${it.kind === 'card' ? 'Card' : TASK_LABELS[it.data.type]}</span>`).join('')}</div>`;
+      <div class="mark-items">${a.data.status ? `<span class="tag tag-${a.data.status}">${a.data.status === 'unclear' ? 'Not clear yet' : 'Understood'}</span>` : ''}${items.map(it => `<span class="tag tag-${it.kind === 'card' ? 'card' : 'explain'} ${it.data.status === 'done' ? 'done' : ''}">${it.kind === 'card' ? 'Card' : 'Explain'}</span>`).join('')}</div>`;
     li.querySelector('.mark-quote').textContent = a.data.type === 'region' ? (a.data.latex ? '' : snippet(a.data.quote, 160) || 'Region') : snippet(a.data.quote, 160);
     if (a.data.type === 'region' && !a.data.latex && state.pdf) {
       // No LaTeX (yet): show the region itself so it can be recognised.
@@ -2343,12 +2235,6 @@ function renderDocPanel(panel) {
     }
     if (a.data.type === 'region' && a.data.latex) li.querySelector('.mark-quote').innerHTML = renderMarkdown(`$${a.data.latex}$`, resolveLink);
     if (a.data.comment) li.querySelector('.mark-comment').textContent = a.data.comment;
-    for (const q of items.filter(it => it.kind === 'task' && it.data.type !== 'explain')) {
-      const d = document.createElement('div');
-      d.className = 'mark-question';
-      d.textContent = (q.data.type === 'question' ? 'Q: ' : TASK_LABELS[q.data.type] + ': ') + q.data.text.replace(/^(Follow[ -]up|Re-derive):\s*/i, '');
-      li.querySelector('.mark-items').before(d);
-    }
     li.addEventListener('click', () => {
       // On narrow screens the panel covers the page: get out of the way.
       if (NARROW.matches) setPanel(false);
@@ -2440,13 +2326,8 @@ function renderStudy() {
   const all = store.all();
   const hiddenCount = all.filter(it => (it.kind === 'card' || it.kind === 'task') && inTrash(it)).length;
   const q = studyQueue(all.filter(it => !inTrash(it)), now);
-  const questions = q.open.filter(t => t.data.type === 'question');
-  // Passages marked not clear that have no explanation yet.
-  const explainedAnnos = new Set(store.all('task').filter(t => t.data.type === 'explain').map(t => t.data.annoId));
-  const unclear = visibleItems().filter(a => a.kind === 'anno' && a.data.status === 'unclear' && !explainedAnnos.has(a.id));
   // Explanations still being written, or failed, belong with the others.
   const explaining = q.open.filter(t => t.data.type === 'explain');
-  const open = q.open.filter(t => t.data.type !== 'question' && t.data.type !== 'explain');
   const understood = store.all('task')
     .filter(t => t.data.type === 'explain' && t.data.status === 'done' && t.data.explanation && !inTrash(t))
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -2458,21 +2339,12 @@ function renderStudy() {
         <p class="muted cards-line"></p>
         <button class="btn btn-primary" id="start-review" ${q.dueCards.length ? '' : 'disabled'}>Review ${q.dueCards.length} due</button>
       </section>
-      ${unclear.length ? `<section class="study-block"><h2>Not clear yet <span class="muted">${unclear.length}</span></h2>
-        <p class="muted">Passages you marked as not understood, with no explanation yet.</p>
-        <div class="study-list" id="study-unclear"></div></section>` : ''}
       <section class="study-block"><h2>Explanations to read <span class="muted">${q.toReview.length + explaining.length}</span></h2>
         <div class="study-list" id="study-ready"></div>
         ${understood.length ? `<details class="study-archive"><summary>Understood (${understood.length})</summary><div class="study-list" id="study-understood"></div></details>` : ''}
       </section>
-      <section class="study-block"><h2>Open follow-ups <span class="muted">${open.length}</span></h2><div class="study-list" id="study-open"></div></section>
-      <section class="study-block"><h2>Questions for journal club <span class="muted">${questions.length}</span></h2>
-        <p class="muted">Each paper's <strong>Brief</strong> (in its toolbar) collects its questions, open points and key equations for presenting.</p>
-        <div class="study-list" id="study-questions"></div></section>
       ${hiddenCount ? `<p class="muted">${hiddenCount} card(s) and task(s) from papers in Recently deleted are hidden until you restore them.</p>` : ''}
     </div>`;
-  const unclearBox = root.querySelector('#study-unclear');
-  for (const a of unclear) unclearBox.appendChild(unclearRow(a));
   const allCards = store.all('card');
   const next = allCards.filter(c => c.data.srs.due > now).sort((a, b) => a.data.srs.due - b.data.srs.due)[0];
   root.querySelector('.cards-line').textContent = `${allCards.length} card${allCards.length === 1 ? '' : 's'}, ${q.dueCards.length} due now` +
@@ -2488,14 +2360,6 @@ function renderStudy() {
   for (const t of explaining) readyBox.appendChild(taskRow(t));
   const archive = root.querySelector('#study-understood');
   if (archive) for (const t of understood) archive.appendChild(explanationCard(t, true));
-
-  const openBox = root.querySelector('#study-open');
-  if (!open.length) openBox.innerHTML = '<p class="muted">Nothing open.</p>';
-  for (const t of open) openBox.appendChild(taskRow(t));
-
-  const qBox = root.querySelector('#study-questions');
-  if (!questions.length) qBox.innerHTML = '<p class="muted">Mark passages with Question to collect them for discussion.</p>';
-  for (const t of questions) qBox.appendChild(taskRow(t));
 }
 
 // archived: an explanation already marked understood, kept for rereading.
@@ -2606,27 +2470,6 @@ function explanationCard(t, archived) {
   return el;
 }
 
-function unclearRow(a) {
-  const el = document.createElement('div');
-  el.className = 'task-row';
-  const doc = store.get(a.data.docId);
-  el.innerHTML = `<span class="tag tag-unclear">Not clear yet</span>
-    <span class="task-text md-inline"></span>
-    <a class="source" href="#doc=${a.data.docId}&a=${a.id}"></a>
-    <button class="btn-small" data-explain>Explain</button>`;
-  el.querySelector('.task-text').innerHTML = renderMarkdown(a.data.type === 'region'
-    ? (a.data.latex ? `$${a.data.latex}$` : `Region on p. ${a.data.page}`)
-    : snippet(a.data.quote, 300), resolveLink);
-  el.querySelector('.source').textContent = (doc ? doc.data.title : 'Paper') + ', p. ' + a.data.page;
-  el.querySelector('[data-explain]').addEventListener('click', async e => {
-    const question = await askWhatToExplain(a.data.quote || `Region on p. ${a.data.page}`);
-    if (question === null) return;
-    e.target.disabled = true;
-    createExplainTask(a, a.data.type === 'region', question).catch(err => reportError('Explain failed', err));
-  });
-  return el;
-}
-
 // The passage a task or card is about, for context in lists.
 function quoteOf(it) {
   const a = it.data.annoId && store.get(it.data.annoId);
@@ -2643,7 +2486,7 @@ function taskRow(t) {
   const gen = t.data.type === 'explain' ? explainState(t) : null;
   const genLabel = { idle: 'Generate', failed: 'Retry', interrupted: 'Retry', writing: 'Writing...' }[gen];
   el.innerHTML = `<input type="checkbox" aria-label="Done">
-    <span class="tag tag-${t.data.type}">${TASK_LABELS[t.data.type]}</span>
+    <span class="tag tag-explain">Explain</span>
     <span class="task-text md-inline"></span>
     ${sourceLink(t)}
     ${gen ? `<button class="btn-small" data-gen ${gen === 'writing' ? 'disabled' : ''}>${genLabel}</button>` : ''}
@@ -2768,213 +2611,6 @@ async function grade(i) {
   renderStudy();
 }
 
-// ── Brief (journal club handout) ──
-
-// One paper's study material as Markdown: questions, what is still unclear,
-// key equations, open follow-ups, comments and the paper notebook. The same
-// text is rendered, printed and copied, so all three always agree.
-function briefMarkdown(docId) {
-  const doc = store.get(docId);
-  const annos = store.forDoc(docId, 'anno').sort((a, b) => a.data.page - b.data.page || a.data.rects[0][1] - b.data.rects[0][1]);
-  const tasks = store.all('task').filter(t => t.data.docId === docId);
-  const cards = store.all('card').filter(c => c.data.docId === docId);
-  const ref = a => `[[@${a.id}|p. ${a.data.page}]]`;
-  const quoteLine = a => (a.data.type === 'region'
-    ? (a.data.latex ? `$$${a.data.latex}$$` : `*(region)*`)
-    : `> ${a.data.quote.replace(/\n/g, ' ')}`);
-  const out = [`# ${doc.data.title}`];
-  if (doc.data.authors) out.push(`*${doc.data.authors}*`);
-
-  const questions = tasks.filter(t => t.data.type === 'question' && t.data.status !== 'done');
-  out.push('', `## Questions for discussion (${questions.length})`);
-  if (!questions.length) out.push('None yet: mark passages with **Question** while reading.');
-  for (const t of questions) {
-    const a = t.data.annoId && store.get(t.data.annoId);
-    out.push('', `- **${t.data.text}**` + (a ? ` ${ref(a)}` : ''));
-    if (a && a.data.type !== 'region') out.push(`  > ${snippet(a.data.quote, 300)}`);
-  }
-
-  const unclear = annos.filter(a => a.data.status === 'unclear');
-  out.push('', `## Not clear yet (${unclear.length})`);
-  if (!unclear.length) out.push('Nothing marked as unclear.');
-  for (const a of unclear) {
-    const ex = tasks.find(t => t.data.type === 'explain' && t.data.annoId === a.id);
-    const exState = !ex ? 'no explanation yet'
-      : ex.data.status === 'ready' ? 'explanation ready to read in Study'
-      : ex.data.status === 'done' ? 'explained'
-      : ex.data.error || explainState(ex) === 'interrupted' ? 'explanation failed: retry it in Study'
-      : 'explanation being written';
-    out.push('', `- ${ref(a)} *(${exState})*`, `  ${quoteLine(a).replace(/\n/g, ' ')}`);
-    const gist = ex && ex.data.explanation && plainGist(ex.data.explanation);
-    if (gist) out.push(`  **In short:** ${gist}`);
-  }
-
-  // Every equation region you worked on: read, pinned, explained, rated or carded.
-  const explainedIds = new Set(tasks.filter(t => t.data.type === 'explain').map(t => t.data.annoId));
-  const cardedIds = new Set(cards.map(c => c.data.annoId));
-  const equations = annos.filter(a => a.data.type === 'region' && (a.data.latex || a.data.brief || a.data.status || explainedIds.has(a.id) || cardedIds.has(a.id)));
-  out.push('', `## Key equations (${equations.length})`);
-  if (!equations.length) out.push('Use the Region tool on an equation and choose Equation card or LaTeX to notebook.');
-  for (const a of equations) {
-    const n = cards.filter(c => c.data.annoId === a.id).length;
-    out.push('', a.data.latex ? `$$${a.data.latex}$$` : a.data.quote ? `\`${a.data.quote}\`` : '*(equation region; LaTeX not read yet)*', `${ref(a)}${n ? ` - ${n} card${n > 1 ? 's' : ''}` : ''}${a.data.status === 'understood' ? ' - understood' : a.data.status === 'unclear' ? ' - not clear yet' : ''}`);
-  }
-
-  const open = tasks.filter(t => t.data.type !== 'question' && t.data.type !== 'explain' && t.data.status !== 'done');
-  out.push('', `## Open follow-ups (${open.length})`);
-  if (!open.length) out.push('Nothing open.');
-  for (const t of open) {
-    const a = t.data.annoId && store.get(t.data.annoId);
-    const text = t.data.text.replace(/^(Explain|Follow[ -]up|Re-derive):\s*/i, '');
-    out.push(`- [ ] ${TASK_LABELS[t.data.type]}: ${text}` + (a ? ` ${ref(a)}` : ''));
-  }
-
-  if (cards.length) {
-    out.push('', `## Card questions (${cards.length})`);
-    for (const c of cards) {
-      const a = c.data.annoId && store.get(c.data.annoId);
-      out.push(`- ${c.data.front.replace(/\n+/g, ' ')}${a ? ' ' + ref(a) : ''}`);
-    }
-  }
-
-  const pinned = annos.filter(a => a.data.brief && a.data.type !== 'region');
-  if (pinned.length) {
-    out.push('', `## Key passages (${pinned.length})`);
-    for (const a of pinned) out.push('', `- ${ref(a)}${a.data.comment ? ' ' + a.data.comment : ''}`, `  > ${snippet(a.data.quote, 400)}`);
-  }
-
-  const explained = tasks.filter(t => t.data.type === 'explain' && t.data.status === 'done' && t.data.explanation);
-  if (explained.length) {
-    out.push('', `## Explained (${explained.length})`);
-    for (const t of explained) {
-      const a = t.data.annoId && store.get(t.data.annoId);
-      out.push('', `- ${a ? ref(a) + ' ' : ''}**${t.data.text.replace(/^Explain:\s*/, '')}**`, `  ${plainGist(t.data.explanation)}`);
-    }
-  }
-
-  const commented = annos.filter(a => a.data.comment);
-  if (commented.length) {
-    out.push('', `## Comments (${commented.length})`);
-    for (const a of commented) out.push('', `- ${ref(a)} ${a.data.comment}`, `  ${quoteLine(a).replace(/\n/g, ' ')}`);
-  }
-
-  const linkedNotes = [...notesForDoc(linkIndex(), store.all(), docId)].map(id => store.get(id))
-    .filter(n => n && !n.data.notebookFor);
-  if (linkedNotes.length) {
-    out.push('', `## Linked notes (${linkedNotes.length})`);
-    for (const n of linkedNotes) out.push(`- [[${noteTitle(n)}]]`);
-  }
-
-  const nb = paperNotebook(docId);
-  const nbText = nb ? nb.data.blocks.filter(b => b.type === 'md')
-    .map(b => b.text.trim().replace(/^(#{1,5}) /gm, '#$1 ')).filter(Boolean) : [];
-  if (nbText.length) out.push('', '## From the notebook', '', nbText.join('\n\n'));
-
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  out.push('', `---`, `${plural(cards.length, 'card')}, ${plural(annos.length, 'mark')}.`);
-  return out.join('\n');
-}
-
-// The "In plain terms" part of an explanation, as one line of text.
-function plainGist(md) {
-  const one = md.match(/in one sentence\**\s*[-:\u2013\u2014]?\s*(.+)/i);
-  if (one) return one[1].replace(/[*#>`]/g, '').trim();
-  const m = md.match(/in plain terms\**\s*[-:\u2013\u2014]?\s*([\s\S]*?)(?:\n\s*\n|\n\s*\d+\.|$)/i);
-  // Underscores stay: they are subscripts inside $...$ math.
-  const text = (m ? m[1] : md).replace(/\$\$[\s\S]*?\$\$/g, '').replace(/[*#>`]/g, '').replace(/\s+/g, ' ').trim();
-  if (text.length <= 240) return text;
-  // Whole sentences, up to about 240 characters.
-  const cut = text.slice(0, 260);
-  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
-  return end > 80 ? cut.slice(0, end + 1) : snippet(text, 240);
-}
-
-// Wikilinks for use outside the app: passages become web links that open
-// the reader at the mark; note and paper links become their titles.
-function plainLinks(md) {
-  const base = location.origin + location.pathname;
-  return md.replace(WIKILINK, (m, target, label) => {
-    // Note links stay wikilinks (they work in Obsidian); paper links become titles.
-    if (!target.startsWith('@')) return linkIndex().notesByTitle.has(normTitle(target)) ? m : label || target;
-    const a = store.get(target.slice(1));
-    if (!a) return label || '';
-    return `[${label || 'p. ' + a.data.page}](${base}#doc=${a.data.docId}&a=${a.id})`;
-  });
-}
-
-// Brief sections you switched off (by heading, e.g. "Comments"); they are
-// left out of the page, the print and the copied Markdown.
-function briefHidden() {
-  try {
-    return new Set(JSON.parse(localStorage.getItem('reader.briefHidden') || '[]'));
-  } catch (e) {
-    console.warn('Ignoring unreadable Brief settings', e);
-    return new Set();
-  }
-}
-
-// Splits Brief Markdown at its "## " headings: [{ name, text }], the first
-// entry (title, authors) has name null.
-function briefSections(md) {
-  const parts = md.split(/\n(?=## )/);
-  return parts.map((text, i) => ({ name: i === 0 ? null : text.match(/^## (.+?)(?: \(\d+\))?\n/)?.[1] || text.slice(3, 40), text }));
-}
-
-function renderBrief(docId) {
-  const doc = store.get(docId);
-  $('#view-title').textContent = 'Brief: ' + doc.data.title;
-  const root = $('#view-brief');
-  const hidden = briefHidden();
-  const sections = briefSections(briefMarkdown(docId));
-  const md = sections.filter(s => !s.name || !hidden.has(s.name)).map(s => s.text).join('\n');
-  root.innerHTML = `<div class="brief">
-      <div class="brief-actions">
-        <a class="btn btn-secondary" href="#doc=${docId}">Back to paper</a>
-        <button class="btn btn-secondary" id="brief-copy">Copy as Markdown</button>
-        <button class="btn btn-secondary" id="brief-export">Annotated PDF</button>
-        <button class="btn btn-primary" id="brief-print">Print</button>
-      </div>
-      <div class="brief-sections" role="group" aria-label="Sections to include"></div>
-      <article class="brief-body md-view"></article>
-    </div>`;
-  const chips = root.querySelector('.brief-sections');
-  for (const s of sections.filter(s => s.name)) {
-    const b = document.createElement('button');
-    b.className = 'brief-chip' + (hidden.has(s.name) ? '' : ' on');
-    b.setAttribute('aria-pressed', String(!hidden.has(s.name)));
-    b.textContent = s.name;
-    b.addEventListener('click', () => {
-      if (hidden.has(s.name)) hidden.delete(s.name);
-      else hidden.add(s.name);
-      try {
-        localStorage.setItem('reader.briefHidden', JSON.stringify([...hidden]));
-      } catch (e) {
-        console.warn('Could not remember the Brief sections', e);
-      }
-      renderBrief(docId);
-    });
-    chips.appendChild(b);
-  }
-  root.querySelector('.brief-body').innerHTML = renderMarkdown(md, resolveLink);
-  root.querySelector('.brief-body').addEventListener('click', e => {
-    const link = e.target.closest('a.wl');
-    if (!link) return;
-    e.preventDefault();
-    openLink(link);
-  });
-  root.querySelector('#brief-print').addEventListener('click', () => print());
-  root.querySelector('#brief-export').addEventListener('click', () => exportPaper(docId).catch(e => reportError('Export failed', e)));
-  root.querySelector('#brief-copy').addEventListener('click', async () => {
-    try {
-      // Wikilinks mean nothing outside the app: copy their labels as text.
-      await navigator.clipboard.writeText(plainLinks(md));
-      toast('Brief copied as Markdown');
-    } catch (e) {
-      reportError('Copy failed', e);
-    }
-  });
-}
-
 // ── Store events ──
 
 let refreshQueued = false;
@@ -2995,9 +2631,6 @@ store.addEventListener('change', e => {
       renderPanel();
     } else if (state.view === 'study' && !state.review) {
       renderStudy();
-    } else if (state.view === 'brief') {
-      const r = parseHash();
-      if (store.get(r.id)) renderBrief(r.id);
     }
     if (lastQuery) search(lastQuery);
   });
@@ -3233,7 +2866,6 @@ function wire() {
   $('#toggle-panel').addEventListener('click', () => togglePanel('marks'));
   $('#toggle-contents').addEventListener('click', () => togglePanel('contents'));
   $('#toggle-note-panel').addEventListener('click', () => setPanel(!state.panelOpen));
-  $('#open-brief').addEventListener('click', () => state.docId && navigate('#brief=' + state.docId));
   // Close the color menus on any outside tap.
   document.addEventListener('click', e => {
     document.querySelectorAll('.swatch-menu:not(.hidden), #zoom-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));

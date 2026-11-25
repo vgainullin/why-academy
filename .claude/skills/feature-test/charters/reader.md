@@ -40,21 +40,19 @@ equations (1)-(5)) stands in for the real one.
 
 **C4 Text selection actions.** Select tool active. Select "the square root of
 the key" on page 1.
-- An action bar appears near the selection, with Highlight, Comment, Card,
-  Explain, the highlight colors and More. More shows the rest in place: To
-  notebook, Not clear yet, Follow-up, Question, Add to Brief and Copy link.
+- An action bar appears near the selection, with Highlight, Explain, Comment,
+  Card and the highlight colors, and nothing else.
+- Explain first asks what you want explained, with the passage shown; Cancel
+  starts nothing.
 - Highlight creates a visible highlight and a mark in the Marks panel.
 - Tapping the highlight later reopens actions for that mark.
 
-**C5 Comment and follow-up.** On a mark:
+**C5 Comment.** On a mark:
 - Comment saves text that shows in the Marks panel.
-- Follow-up creates a task that appears in Study, under "Open follow-ups", with
-  a link back to the page.
-- Following that link scrolls to the mark.
 
-**C6 Question for journal club.**
-- Mark the "Open question for discussion" sentence on page 3 as a Question.
-- It appears in Study, under "Questions for journal club".
+**C6 Follow-up questions.** On an explanation in Study:
+- Ask a follow-up question in the box under it; the answer appears below the
+  explanation and you can ask again.
 
 **C7 Region and equation card.** Region tool, then drag around equation (3) on
 page 2.
@@ -80,8 +78,6 @@ page 2.
 - Graded cards are no longer due.
 
 **C10 Paper notebook.** Open Notebook beside the PDF.
-- Use "To notebook" on a selection: the quote plus a link to the passage
-  appears in the notebook.
 - Add a text block with Markdown and `$\sqrt{d_k}$`; it renders.
 - Add an ink block and draw in it.
 - Click the passage link: the PDF scrolls to it.
@@ -113,17 +109,8 @@ that the flow handles the result sensibly.
 - Explain on a passage marks it "Not clear yet": a red "?" badge on the page,
   and a tag in the Marks panel.
 - The panel's "Not clear yet" filter lists only those passages.
-- On a mark, "Understood" clears it.
 - "I understand it now" on an explanation also marks its passage understood.
 - In Study, Retry or Generate on an explanation works without leaving Study.
-
-**C17 Brief for journal club.**
-- The paper's Brief collects questions with their passages, "Not clear yet"
-  points with their explanation state, key equations with card counts, open
-  follow-ups, comments, and the paper notebook's text.
-- Page links in it jump to the passage.
-- "Copy as Markdown" puts the same content on the clipboard.
-- Judge it as the persona: could you present from it on Thursday?
 
 **C18 iPad portrait layout.**
 - At iPad portrait width the toolbar is one row.
@@ -152,12 +139,11 @@ that the flow handles the result sensibly.
 - The notebook beside or under the PDF resizes with its handle and keeps the
   size after a reload.
 - Explanations stream in: watch Study while one is written.
-- "Add to Brief" pins any passage or equation to the Brief.
 - Lasso selects ink to move, resize or delete it (undoable), on pages and in
   notebook pads.
 - Contents has page thumbnails and bookmarks (bookmarked pages show a
   ribbon).
-- "Export with annotations" (paper menu, Brief) gives a PDF with ink and
+- "Export with annotations" (paper menu) gives a PDF with ink and
   highlights drawn in; open it to check that the marks line up.
 - Report anything else a GoodNotes or PDF Expert user would reach for and
   not find.

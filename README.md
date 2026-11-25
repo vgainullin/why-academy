@@ -70,6 +70,17 @@ npm run dev            # http://localhost:8787
 
 See [worker/README.md](worker/README.md) for the account model and deployment.
 
+### Optional: Claude on your own machine as the AI backend
+
+Instead of OpenRouter, the site can send AI calls to the `claude` CLI on a machine you own (it uses that machine's Claude login). `scripts/claude_bridge.mjs` is an OpenAI-style endpoint in front of the CLI: plain completions only, no tools, and every request needs a bearer token.
+
+```bash
+BRIDGE_TOKEN=$(openssl rand -hex 32) node scripts/claude_bridge.mjs   # http://127.0.0.1:8791
+cloudflared tunnel --url http://127.0.0.1:8791                        # prints a public https URL
+```
+
+In Settings choose "Own endpoint", set Endpoint to `<tunnel URL>/v1/chat/completions`, Model to `sonnet`, `opus` or `haiku` (anything else means `sonnet`), and paste the token. Sites other than the deployed one need their origin in `BRIDGE_ORIGINS` (comma-separated). A quick tunnel gets a new URL each time it starts.
+
 ### LLM feature testing
 
 `scripts/feature_test.sh` starts an isolated server (its own D1/R2 state, a seeded account, a fixture paper) and lets a headless Claude test a page in a real browser through Playwright MCP. The tester follows a charter (`.claude/skills/feature-test/charters/<area>.md`), checks results on the server as well as on screen, does an exploratory pass as the charter's persona, and writes a bug list with UX feedback. It has no shell or file tools, only the browser.

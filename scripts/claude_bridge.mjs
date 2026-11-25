@@ -152,4 +152,29 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const origins = (process.env.BRIDGE_ORIGINS || 'https://why-academy.gainullin.workers.dev,http://localhost:8787').split(',');
   createBridge({ token: process.env.BRIDGE_TOKEN, origins, bin: process.env.CLAUDE_BIN || 'claude' })
     .listen(port, '127.0.0.1', () => console.log('claude bridge on http://127.0.0.1:' + port));
+
+  // A quick tunnel gets a new URL on every start. Report the current one
+  // (from cloudflared's metrics port) to the site, which forwards to it.
+  const { BRIDGE_REGISTER_URL: registerUrl, BRIDGE_TUNNEL_METRICS: metrics } = process.env;
+  if (registerUrl && metrics) {
+    let last = '';
+    const report = async () => {
+      let state;
+      try {
+        const { hostname } = await (await fetch(metrics + '/quicktunnel', { signal: AbortSignal.timeout(5000) })).json();
+        const resp = await fetch(registerUrl, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + process.env.BRIDGE_TOKEN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: 'https://' + hostname }),
+          signal: AbortSignal.timeout(15000),
+        });
+        state = resp.ok ? 'registered https://' + hostname : 'register failed: HTTP ' + resp.status;
+      } catch (e) {
+        state = 'register failed: ' + e.message;
+      }
+      if (state !== last) console.log(last = state);
+    };
+    report();
+    setInterval(report, 60000);
+  }
 }

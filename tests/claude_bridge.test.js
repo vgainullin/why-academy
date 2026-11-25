@@ -72,3 +72,40 @@ echo '{"type":"result","is_error":false,"result":"pong"}'
     server.close();
   }
 });
+
+test('worker: bridge token gates registering and forwarding to the registered tunnel', async () => {
+  const { handleBridge } = await import('../worker/bridge.js');
+  const { createHash } = await import('node:crypto');
+  const kv = new Map();
+  let writes = 0;
+  const env = {
+    BRIDGE_TOKEN_SHA256: createHash('sha256').update(TOKEN).digest('hex'),
+    RATE_LIMIT: { get: async k => kv.get(k) ?? null, put: async (k, v) => { writes++; kv.set(k, v); } },
+  };
+  const call = (path, body, token = TOKEN) => handleBridge(new Request('https://site.example/api/bridge' + path, {
+    method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: JSON.stringify(body),
+  }), env, path);
+
+  assert.equal((await call('/register', { url: 'https://a-b.trycloudflare.com' }, null)).status, 401);
+  assert.equal((await call('/register', { url: 'https://a-b.trycloudflare.com' }, 'wrong')).status, 401);
+  assert.equal((await handleBridge(new Request('https://x/', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN } }), { ...env, BRIDGE_TOKEN_SHA256: undefined }, '/register')).status, 401);
+  assert.equal((await call('/v1/chat/completions', {})).status, 503);
+  assert.equal((await call('/register', { url: 'https://evil.example' })).status, 400);
+  assert.equal((await call('/register', { url: 'https://a-b.trycloudflare.com/x' })).status, 400);
+  assert.equal((await call('/register', { url: 'https://a-b.trycloudflare.com' })).status, 200);
+  assert.equal((await call('/register', { url: 'https://a-b.trycloudflare.com' })).status, 200);
+  assert.equal(writes, 1);
+  assert.equal((await call('/other', {})).status, 404);
+
+  const realFetch = globalThis.fetch;
+  let seen;
+  globalThis.fetch = async (url, init) => { seen = { url, auth: init.headers.Authorization }; return new Response('upstream'); };
+  try {
+    assert.equal(await (await call('/v1/chat/completions', { messages: [] })).text(), 'upstream');
+    assert.deepEqual(seen, { url: 'https://a-b.trycloudflare.com/v1/chat/completions', auth: 'Bearer ' + TOKEN });
+    globalThis.fetch = async () => { throw new Error('down'); };
+    assert.equal((await call('/v1/chat/completions', {})).status, 502);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

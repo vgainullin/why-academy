@@ -61,6 +61,9 @@ RATE_LIMIT_PER_HOUR = "20"
 # Account ids allowed to submit feedback (comma-separated). An account's id
 # is shown by GET /api/me.
 ALLOWED_USERS = "c3ae462a-5ec2-401b-93a9-68bfde2e1343"
+# Optional Claude bridge (scripts/claude_bridge.mjs): SHA-256 of its token,
+# `printf %s "$BRIDGE_TOKEN" | sha256sum`. Unset: /api/bridge/* answers 401.
+BRIDGE_TOKEN_SHA256 = "e5882e7638ff564ab1897f6b9ae8031e40ab68317586bd32d32243eb6b610287"
 
 # Secrets (set with `wrangler secret put NAME`):
 #   GITHUB_TOKEN     - fine-grained PAT scoped to vgainullin/why-academy

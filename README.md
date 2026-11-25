@@ -79,7 +79,15 @@ BRIDGE_TOKEN=$(openssl rand -hex 32) node scripts/claude_bridge.mjs   # http://1
 cloudflared tunnel --url http://127.0.0.1:8791                        # prints a public https URL
 ```
 
-In Settings choose "Own endpoint", set Endpoint to `<tunnel URL>/v1/chat/completions`, Model to `sonnet`, `opus` or `haiku` (anything else means `sonnet`), and paste the token. Sites other than the deployed one need their origin in `BRIDGE_ORIGINS` (comma-separated). A quick tunnel gets a new URL each time it starts.
+In Settings choose "Own endpoint", set Endpoint to `<tunnel URL>/v1/chat/completions`, Model to `sonnet`, `opus` or `haiku` (anything else means `sonnet`), and paste the token. Sites other than the deployed one need their origin in `BRIDGE_ORIGINS` (comma-separated).
+
+A quick tunnel gets a new URL each time it starts. For an address that survives restarts, let the site forward to it:
+
+1. Put the token's hash in `worker/wrangler.toml` as `BRIDGE_TOKEN_SHA256` (`printf %s "$BRIDGE_TOKEN" | sha256sum`) and deploy.
+2. Start cloudflared with `--metrics 127.0.0.1:8792` and the bridge with `BRIDGE_REGISTER_URL=https://<site>/api/bridge/register` and `BRIDGE_TUNNEL_METRICS=http://127.0.0.1:8792`. The bridge then reports its current tunnel URL to the site every minute.
+3. In Settings use the Endpoint `https://<site>/api/bridge/v1/chat/completions`.
+
+The CLI's login can expire on a machine nobody uses interactively. `claude setup-token` makes a long-lived token for that case; give it to the bridge as `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ### LLM feature testing
 

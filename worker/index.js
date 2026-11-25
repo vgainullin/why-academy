@@ -24,6 +24,8 @@
 //   GET    /api/vault/files/:sha256    - download a PDF
 //   PUT    /api/vault/files/:sha256    - upload a PDF (body must hash to :sha256)
 //   DELETE /api/vault/files/:sha256    - remove a PDF
+//   POST   /api/bridge/register        - the Claude bridge reports its tunnel URL (bridge token)
+//   POST   /api/bridge/v1/chat/completions - forwarded to the Claude bridge (bridge token)
 
 import { json, readJson, isSameOrigin, clientIp } from './http.js';
 import {
@@ -37,6 +39,7 @@ import {
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
 import { submitFeedback, isUserAllowed } from './feedback.js';
+import { handleBridge } from './bridge.js';
 import { fileBugReport, MAX_REPORT_BYTES, SHOT_ID, shotKey } from './bugs.js';
 import {
   MAX_PUSH_BYTES,
@@ -63,6 +66,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+
+    // Bearer token, no cookie: the bridge itself calls /register with no Origin.
+    if (request.method === 'POST' && url.pathname.startsWith('/api/bridge/')) {
+      return handleBridge(request, env, url.pathname.slice('/api/bridge'.length));
+    }
 
     if (request.method !== 'GET' && request.method !== 'HEAD' && !isSameOrigin(request)) {
       return json({ error: 'Cross-origin request rejected' }, 403);

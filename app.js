@@ -10,11 +10,8 @@
   const canonicalizeLatex = C.canonicalizeLatex;
   const transcribeHandwriting = C.transcribeHandwriting;
   const transcribeMultiLine = C.transcribeMultiLine;
-  const getStrokeWidth = C.getStrokeWidth;
   const makeStrokeWidthSlider = C.makeStrokeWidthSlider;
   const makeEraserToggle = C.makeEraserToggle;
-  const findStrokeHitByPoint = C.findStrokeHitByPoint;
-  const isEraserPointerEvent = C.isEraserPointerEvent;
 
   // ── State ──
   let lesson = null;
@@ -468,7 +465,6 @@
 
   
   function renderPhysicalFunctionMachineSimulation(block) {
-    const cfg = block.simulation_config || {};
     const root = document.createElement('div');
     root.className = 'function-machine mt-12 bg-white p-6 rounded-xl shadow-lg border border-blue-100';
 
@@ -2936,7 +2932,7 @@ plt.close('all')
           showPreview(latex, raw);
         } catch (e) {
           console.error('Handwriting transcription failed', e);
-          const hint = handwriteBackend() === 'openrouter'
+          const hint = C.handwriteBackend() === 'openrouter'
             ? 'Check your OpenRouter API key and model in Settings. The key must have credits and the model must support vision.'
             : 'Make sure LM Studio is running on localhost:1234 with a vision model loaded and CORS enabled.';
           statusEl.innerHTML =
@@ -3025,12 +3021,12 @@ plt.close('all')
         statusEl.textContent = 'Checking...';
         const studentCanon = canonicalizeLatex(studentLatex);
         const targetCanon = canonicalizeLatex(targetLatex);
-        let verdict, detail;
+        let verdict;
         try {
           C.pyodide.globals.set('_s', studentCanon);
           C.pyodide.globals.set('_t', targetCanon);
           const out = await C.pyodide.runPythonAsync('equiv(_s, _t)');
-          [verdict, detail] = out.toJs();
+          [verdict] = out.toJs();
         } catch (e) {
           console.error('Derivation verification crashed', e);
           statusEl.innerHTML =

@@ -333,7 +333,6 @@ try {
   const docId = (await page.evaluate(() => __wa.serverItems('doc')))[0].id;
 
   // New note + reload leaves nothing
-  const notesBefore = (await page.evaluate(() => __wa.serverItems('note'))).filter(n => !n.deleted).length;
   const openSidebar = async () => {
     if (await page.evaluate(() => document.body.classList.contains('sidebar-closed'))) await page.click('#sidebar-toggle');
   };

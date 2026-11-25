@@ -427,9 +427,6 @@
   const waitForPyodide = C.waitForPyodide;
   const canonicalizeLatex = C.canonicalizeLatex;
   const transcribeMultiLine = C.transcribeMultiLine;
-  const getStrokeWidth = C.getStrokeWidth;
-  const findStrokeHitByPoint = C.findStrokeHitByPoint;
-  const isEraserPointerEvent = C.isEraserPointerEvent;
   const makeEraserToggle = C.makeEraserToggle;
   const makeStrokeWidthSlider = C.makeStrokeWidthSlider;
   const esc = C.esc;

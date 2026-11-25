@@ -33,6 +33,7 @@ await ctx.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIter
 let slowDraft = false;
 let streamed = 0;
 let failExplain = true;
+let lastExplain = '';
 await ctx.route('https://openrouter.ai/**', async route => {
   const body = JSON.parse(route.request().postData());
   const last = body.messages[body.messages.length - 1].content;
@@ -40,6 +41,7 @@ await ctx.route('https://openrouter.ai/**', async route => {
   if (text.startsWith('The image contains handwritten mathematics')) {
     return route.fulfill({ status: 401, json: { error: { message: 'No auth credentials found' } } });
   }
+  if (text.includes('not yet understood')) lastExplain = text;
   if (text.includes('not yet understood') && failExplain) {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
@@ -154,8 +156,15 @@ try {
   const sel = await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
   check('kit selects across text runs', sel.includes('gradients vanish'), JSON.stringify(sel));
   await page.waitForSelector('#action-bar:not(.hidden)');
+  const menu = (await page.locator('#action-bar .action-btn').allTextContents()).join('|');
   await clickAction(page, 'Explain');
+  // Explain asks what to explain first; the request carries the question, the passage and the whole paper.
+  await page.fill('dialog textarea', 'Why do gradients vanish here?');
+  await page.click('dialog button[value="ok"]');
   await page.waitForSelector('#toast.error');
+  check('explain sends the question, the passage and the full paper',
+    lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && /<paper>\n\[p\. 1\][\s\S]*\[p\. 3\]/.test(lastExplain), lastExplain.slice(0, 300));
+  check('selection menu is Highlight, Explain, Comment, Card', menu === 'Highlight|Explain|Comment|Card', menu);
   await wait(300);
   await page.click('#toggle-panel');
   await page.waitForSelector('#panel .tag-unclear');

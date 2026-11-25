@@ -1301,9 +1301,9 @@ function currentSelectionTarget() {
 }
 
 const ACTIONS = {
-  selection: ['highlight', 'comment', 'notebook', 'card', 'explain', 'unclear', 'todo', 'question', 'pin', 'link'],
-  region: ['eqcard', 'latex', 'explain', 'unclear', 'comment', 'todo', 'question', 'derive', 'pin', 'link'],
-  anno: ['readexp', 'comment', 'notebook', 'card', 'explain', 'unclear', 'understood', 'todo', 'question', 'pin', 'unpin', 'link', 'delete'],
+  selection: ['highlight', 'explain', 'comment', 'card'],
+  region: ['explain', 'comment', 'eqcard'],
+  anno: ['readexp', 'explain', 'comment', 'card', 'delete'],
 };
 const ACTION_LABELS = {
   highlight: 'Highlight', comment: 'Comment', notebook: 'To notebook', card: 'Card', explain: 'Explain',
@@ -1312,7 +1312,7 @@ const ACTION_LABELS = {
   pin: 'Add to Brief', unpin: 'Remove from Brief',
 };
 // Shown at once; the rest wait behind More (tester feedback #18: too many options).
-const PRIMARY_ACTIONS = new Set(['readexp', 'highlight', 'explain', 'comment', 'card', 'eqcard', 'latex', 'understood']);
+const PRIMARY_ACTIONS = new Set(['readexp', 'highlight', 'explain', 'comment', 'card', 'eqcard', 'delete']);
 
 function showActions(target) {
   state.target = target;
@@ -1329,7 +1329,7 @@ function showActions(target) {
   // A saved region keeps the equation actions it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
   const actions = isSavedRegion
-    ? ['readexp', 'eqcard', 'latex', 'explain', 'derive', 'unclear', 'understood', 'comment', 'todo', 'question', 'pin', 'unpin', 'link', 'delete']
+    ? ['readexp', 'explain', 'comment', 'eqcard', 'delete']
     : ACTIONS[target.kind];
   const extras = [];
   let shown = 0;
@@ -1573,7 +1573,8 @@ async function runActionNow(act) {
   } else if (act === 'card' || act === 'eqcard') {
     await cardDialog(p, act === 'eqcard' || isRegion);
   } else if (act === 'explain') {
-    await createExplainTask(await commitAnno(p), isRegion);
+    const question = await askWhatToExplain(quote || `Region on p. ${page}`);
+    if (question !== null) await createExplainTask(await commitAnno(p), isRegion, question);
   } else if (act === 'derive') {
     toast('Reading the equation...');
     const latex = await regionLatex();
@@ -1633,13 +1634,25 @@ function ensureRegionLatex(anno) {
     .catch(e => console.warn('Could not read the LaTeX of a region', e));
 }
 
-async function createExplainTask(anno, isRegion) {
+// Every explanation starts from the reader's own question about the part.
+// Returns the question ('' = explain all of it), or null when cancelled.
+function askWhatToExplain(context) {
+  return promptDialog('What do you want explained?', '', {
+    multiline: true,
+    enterSaves: true,
+    context,
+    placeholder: 'e.g. why does this step follow? (empty: explain the whole part)',
+  });
+}
+
+async function createExplainTask(anno, isRegion, question) {
   const docId = anno.data.docId;
   ensureRegionLatex(anno);
   // Asking for an explanation means it is not clear (again).
   if (anno.data.status !== 'unclear') await trackedUpdate(anno.id, { status: 'unclear' });
   const task = await trackedCreate('task', {
-    text: 'Explain: ' + (isRegion ? `region on p. ${anno.data.page}` : snippet(anno.data.quote, 100)),
+    text: 'Explain: ' + (question ? snippet(question, 100) : isRegion ? `region on p. ${anno.data.page}` : snippet(anno.data.quote, 100)),
+    question: question || undefined,
     type: 'explain',
     status: 'open',
     docId,
@@ -1716,6 +1729,7 @@ function friendlyError(e) {
 function paperMaterial(anno) {
   return withPaper(anno.data.docId, async view => ({
     context: await view.contextFor(anno.data.page, anno.data.quote),
+    paper: await view.fullText(),
     image: anno.data.type === 'region' ? await view.regionImage(anno.data.page, anno.data.rects[0]) : null,
   }));
 }
@@ -1740,6 +1754,7 @@ async function askFollowUp(taskId, question) {
       docTitle: doc ? doc.data.title : '',
       quote: anno.data.quote || anno.data.latex,
       ...(await paperMaterial(anno)),
+      asked: task.data.question,
       explanation: task.data.explanation,
       followups: task.data.followups,
       question,
@@ -1770,12 +1785,11 @@ async function generateExplanation(taskId) {
   try {
     await store.update(taskId, { pending: Date.now(), error: undefined });
     if (!anno) throw new Error('The marked passage was deleted');
-    const { context, image } = await paperMaterial(anno);
     const explanation = await explainPassage({
       docTitle: doc ? doc.data.title : '',
       quote: anno.data.quote || anno.data.latex,
-      context,
-      image,
+      ...(await paperMaterial(anno)),
+      question: task.data.question,
       onDelta: text => {
         liveText.set(taskId, text);
         showLiveText();
@@ -2604,9 +2618,11 @@ function unclearRow(a) {
     ? (a.data.latex ? `$${a.data.latex}$` : `Region on p. ${a.data.page}`)
     : snippet(a.data.quote, 300), resolveLink);
   el.querySelector('.source').textContent = (doc ? doc.data.title : 'Paper') + ', p. ' + a.data.page;
-  el.querySelector('[data-explain]').addEventListener('click', e => {
+  el.querySelector('[data-explain]').addEventListener('click', async e => {
+    const question = await askWhatToExplain(a.data.quote || `Region on p. ${a.data.page}`);
+    if (question === null) return;
     e.target.disabled = true;
-    createExplainTask(a, a.data.type === 'region').catch(err => reportError('Explain failed', err));
+    createExplainTask(a, a.data.type === 'region', question).catch(err => reportError('Explain failed', err));
   });
   return el;
 }

@@ -134,35 +134,44 @@
       return getSelection().toString();
     },
     // Selects `text` the way a finger does on a phone (lib/vault/touch-select.js):
-    // a tap on its first word, then the end handle dragged to its last word.
+    // a tap on its first word, then the end handle dragged to its last word (or
+    // to the last word of endText on endPage).
     // Returns the number of highlighted lines (0: the tap opened a mark).
-    async fingerSelect(page, text) {
-      const layer = document.querySelector(`.pdf-page[data-page="${page}"] .textLayer`);
-      if (!layer) throw new Error(`Text layer of page ${page} not rendered`);
-      const nodes = [];
-      const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
-      let flat = '';
-      for (let node; (node = walker.nextNode());) {
-        nodes.push({ node, start: flat.length });
-        flat += node.data;
-      }
-      const ws = text.trim().split(/\s+/);
-      const m = new RegExp(ws.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')).exec(flat);
-      if (!m) throw new Error(`"${text}" not found on page ${page}`);
-      const rectOf = (from, to) => {
-        const at = o => { let i = nodes.length - 1; while (i > 0 && nodes[i].start > o) i--; return [nodes[i].node, o - nodes[i].start]; };
-        const r = document.createRange();
-        r.setStart(...at(from));
-        r.setEnd(...at(to));
-        return r.getBoundingClientRect();
+    async fingerSelect(page, text, endPage = page, endText = text) {
+      // The first and last word of `text` on a page, as functions giving their rects now.
+      const find = (page, text) => {
+        const layer = document.querySelector(`.pdf-page[data-page="${page}"] .textLayer`);
+        if (!layer) throw new Error(`Text layer of page ${page} not rendered`);
+        const nodes = [];
+        const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+        let flat = '';
+        for (let node; (node = walker.nextNode());) {
+          nodes.push({ node, start: flat.length });
+          flat += node.data;
+        }
+        const ws = text.trim().split(/\s+/);
+        const m = new RegExp(ws.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')).exec(flat);
+        if (!m) throw new Error(`"${text}" not found on page ${page}`);
+        // An end offset on a run boundary belongs to the run before it.
+        const at = (o, end) => { let i = nodes.length - 1; while (i > 0 && (end ? nodes[i].start >= o : nodes[i].start > o)) i--; return [nodes[i].node, o - nodes[i].start]; };
+        const rectOf = (from, to) => () => {
+          const r = document.createRange();
+          r.setStart(...at(from));
+          r.setEnd(...at(to, true));
+          return r.getBoundingClientRect();
+        };
+        const end = m.index + m[0].length;
+        return { ws, node: at(m.index)[0], first: rectOf(m.index, m.index + ws[0].length), last: rectOf(end - ws[ws.length - 1].length, end) };
       };
-      const at0 = nodes.findLast(n => n.start <= m.index);
-      at0.node.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const from = find(page, text), to = find(endPage, endText);
+      const ws = from.ws;
+      // Both ends on screen and clear of the edges, where a drag scrolls.
+      const sc = document.querySelector('#pdf-scroll');
+      const span = to.last().bottom - from.first().top;
+      sc.scrollTop += from.first().top - sc.getBoundingClientRect().top - Math.max(60, (sc.clientHeight - span) / 2);
       // Let the scroll event pass first: scrolling closes a mark's actions.
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const first = rectOf(m.index, m.index + ws[0].length);
-      const end = m.index + m[0].length;
-      const last = rectOf(end - ws[ws.length - 1].length, end);
+      const first = from.first(), last = to.last();
       const fire = (el, type, x, y) => el.dispatchEvent(new (type === 'click' ? MouseEvent : PointerEvent)(type, {
         pointerType: 'touch', pointerId: 7, isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
       }));

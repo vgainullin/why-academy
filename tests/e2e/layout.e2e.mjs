@@ -165,6 +165,18 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       const fingers = await page.evaluate(() => document.body.classList.contains('finger-select'));
       check(`${tag} paper: fingers select with handles exactly on touch screens`, fingers === (device !== 'laptop'));
       const select = text => page.evaluate(([f, t]) => f ? __wa.fingerSelect(1, t) : __wa.selectText(1, t), [fingers, text]);
+      // The bar takes the side with more room; where the passage leaves room for it, it covers nothing.
+      const coverCheck = async what => {
+        const cover = await page.evaluate(() => {
+          const b = document.querySelector('#action-bar').getBoundingClientRect();
+          const view = document.querySelector('#pdf-scroll').getBoundingClientRect();
+          const shown = [...document.querySelectorAll('.tsel-handle, .tsel-rect')].map(el => el.getBoundingClientRect())
+            .filter(r => r.bottom > view.top && r.top < view.bottom);
+          const top = Math.min(...shown.map(r => r.top)) - 14, bottom = Math.max(...shown.map(r => r.bottom)) + 14; // knobs
+          return { room: Math.max(top - view.top, view.bottom - bottom) >= b.height + 8, covered: bottom > b.top && top < b.bottom };
+        });
+        check(`${tag} ${what}: the actions leave the selection and its handles uncovered`, !cover.room || !cover.covered, JSON.stringify(cover));
+      };
       // The first run's explanation marks its passage, and a tap on a mark opens the mark.
       // Later runs drag the handle over a line break.
       const phrase = explained ? 'square root of the key dimension. Without the scale' : 'softmax saturates, and gradients vanish';
@@ -173,6 +185,7 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       await screen('selection');
       if (fingers) {
         const s = await page.evaluate(() => ({ native: getSelection().isCollapsed, handles: document.querySelectorAll('.pdf-page .tsel-handle').length }));
+        await coverCheck('paper');
         check(`${tag} paper: finger selection drawn with two handles, iOS selection unused`, lines >= (explained ? 2 : 1) && s.handles === 2 && s.native, JSON.stringify({ lines, ...s }));
       }
 
@@ -216,6 +229,22 @@ for (const [device, opts] of Object.entries(DEVICES)) {
         }
         check(`${tag}: a finger draws with Pen and not with Select`, drawn === 1, drawn + ' strokes');
         await page.click('.tool[data-tool="select"]');
+
+        // Over a page break: the handle runs on to page 2, and Highlight marks both pages.
+        const crossLines = await page.evaluate(() => __wa.fingerSelect(1, 're-implementing the layer.', 2, 'Variance of a dot product'));
+        await page.waitForSelector('#action-bar:not(.hidden)');
+        await screen('selection-over-pages');
+        await coverCheck('page break');
+        await page.locator('#action-bar .action-btn:text-is("Highlight")').click();
+        let over = null;
+        for (let i = 0; i < 20 && !over; i++) {
+          await page.waitForTimeout(500);
+          over = (await page.evaluate(() => __wa.serverItems('anno'))).find(a => !a.deleted && a.data.more);
+        }
+        const marked = await page.evaluate(() => !!document.querySelector('.pdf-page[data-page="2"] .anno-mark'));
+        check(`${tag}: a selection runs over a page break into one mark on both pages`,
+          crossLines >= 2 && over && over.data.page === 1 && over.data.more[0].page === 2 && /layer\..*Variance of a dot product$/.test(over.data.quote) && marked,
+          JSON.stringify({ crossLines, marked, quote: over && over.data.quote, more: over && over.data.more }));
       }
       for (const [btn, name] of [['#toggle-contents', 'contents'], ['#toggle-panel', 'marks']]) {
         await page.click(btn);

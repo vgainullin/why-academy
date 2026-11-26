@@ -23,7 +23,7 @@ import {
   WIKILINK,
 } from './lib/vault/model.js';
 import { PdfView, readPdfInfo } from './lib/vault/pdf-view.js';
-import { TouchSelect } from './lib/vault/touch-select.js';
+import { TouchSelect, textParts } from './lib/vault/touch-select.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
@@ -1280,7 +1280,26 @@ function wireSplitHandle() {
 function currentSelectionTarget() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  return rangeTarget(sel.getRangeAt(0), sel.toString());
+  return selectionTarget(sel.getRangeAt(0));
+}
+
+// A selection over a page break makes one mark on its first page that runs on
+// (data.more) to the next.
+function selectionTarget(range) {
+  const parts = textParts(range).map(({ range: r }) => {
+    const frag = r.cloneContents();
+    for (const br of frag.querySelectorAll('br')) br.replaceWith(' ');
+    return rangeTarget(r, frag.textContent);
+  }).filter(Boolean);
+  if (!parts.length) return null;
+  const [first, ...rest] = parts;
+  const last = parts[parts.length - 1];
+  return {
+    ...first,
+    quote: parts.map(t => t.quote).join(' ').slice(0, 20_000),
+    more: rest.length ? rest.map(t => ({ page: t.page, rects: t.rects })) : undefined,
+    anchor: rest.length ? { left: last.anchor.left, width: last.anchor.width, top: first.anchor.top, bottom: last.anchor.bottom } : first.anchor,
+  };
 }
 
 function rangeTarget(range, text) {
@@ -1394,6 +1413,12 @@ function positionBar(target) {
     const r = pageEl.getBoundingClientRect();
     anchor = { left: r.left + x * r.width, top: r.top + y * r.height, bottom: r.top + (y + h) * r.height, width: w * r.width };
   }
+  // Phones pin the bar above the tools (reader.css); it moves to the top when
+  // the selection is low, so it never covers the passage or its handles.
+  const scroll = $('#pdf-scroll').getBoundingClientRect();
+  const low = anchor.top - scroll.top > scroll.bottom - anchor.bottom;
+  bar.classList.toggle('at-top', low);
+  bar.style.setProperty('--bar-top', scroll.top + 8 + 'px');
   const bw = bar.offsetWidth, bh = bar.offsetHeight;
   // Below the selection: iPad shows its own copy/look-up menu above it.
   let top = anchor.bottom + 12;
@@ -1433,6 +1458,7 @@ function pendingAnno(target) {
         page: target.page,
         type,
         rects: target.rects,
+        ...(target.more ? { more: target.more } : {}),
         quote: target.quote || '',
         color: type === 'region' ? '#2563eb' : state.tool.hlColor,
       },
@@ -2913,9 +2939,7 @@ function wire() {
     onChange: (range, { dragging }) => {
       // The actions step aside while a handle moves.
       if (dragging) return $('#action-bar').classList.add('hidden');
-      const frag = range && range.cloneContents();
-      if (frag) for (const br of frag.querySelectorAll('br')) br.replaceWith(' ');
-      const t = frag && rangeTarget(range, frag.textContent);
+      const t = range && selectionTarget(range);
       if (!t) {
         if (state.target && state.target.kind === 'selection') hideActions();
         return;

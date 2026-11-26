@@ -1031,6 +1031,8 @@ a.wl-trashed { text-decoration: line-through; }
     bottom: calc(60px + env(safe-area-inset-bottom));
     max-width: none; justify-content: center;
   }
+  /* A selection low on the screen: the bar waits at the top instead. */
+  .action-bar.at-top:not(.docked) { top: var(--bar-top) !important; bottom: auto; }
   .toast { bottom: calc(64px + env(safe-area-inset-bottom)); }
 
   /* Dialogs start at the top, where the keyboard does not cover them. */

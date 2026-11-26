@@ -76,6 +76,8 @@ export const DATA_SCHEMAS = {
     page: Page,
     type: z.enum(['highlight', 'region']),
     rects: z.array(Rect).min(1).max(500),
+    // The passage runs on to these pages (a selection over a page break).
+    more: z.array(z.object({ page: Page, rects: z.array(Rect).min(1).max(500) })).max(20).optional(),
     quote: Text(20_000),
     color: Text(32),
     comment: Text(50_000).optional(),

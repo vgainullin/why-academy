@@ -134,7 +134,27 @@ for (const [device, opts] of Object.entries(DEVICES)) {
         return !hit || !(hit === el || el.contains(hit));
       }).map(el => el.textContent.trim() || el.title));
       check(`${tag} paper: every tool can be tapped`, !hiddenTools.length, hiddenTools.join(', '));
-      check(`${tag} paper: page fits the width`, fit.sideways <= 1 && fit.page > fit.room * 0.8, JSON.stringify(fit));
+      if (device === 'phone') {
+        // The text column fills the screen, centred, and stays there while scrolling.
+        const column = () => page.evaluate(() => {
+          const s = document.querySelector('#pdf-scroll');
+          const spans = [...document.querySelectorAll('.pdf-page[data-page="1"] .textLayer span')].map(e => e.getBoundingClientRect()).filter(r => r.width > 0);
+          const l = Math.min(...spans.map(r => r.left)), r = Math.max(...spans.map(r => r.right));
+          return { locked: s.classList.contains('locked'), left: Math.round(l), right: Math.round(s.clientWidth - r), fill: (r - l) / s.clientWidth };
+        });
+        const c = await column();
+        check(`${tag} paper: text column fills the screen`, c.locked && c.fill > 0.85 && Math.abs(c.left - c.right) < 12, JSON.stringify(c));
+        // Mobile WebKit has no wheel or touch-drag here: check the scroller cannot pan sideways, then scroll down.
+        await page.evaluate(() => document.querySelector('#pdf-scroll').scrollBy({ top: 400, behavior: 'instant' }));
+        await page.waitForTimeout(400);
+        const after = await column();
+        const overflowX = await page.evaluate(() => getComputedStyle(document.querySelector('#pdf-scroll')).overflowX);
+        check(`${tag} paper: no sideways pan, column stays put`, overflowX === 'hidden' && Math.abs(after.left - c.left) <= 1, overflowX + ' ' + JSON.stringify(after));
+        await page.evaluate(() => document.querySelector('#pdf-scroll').scrollTo({ top: 0, behavior: 'instant' }));
+        await page.waitForTimeout(300);
+      }
+      const fitCheck = !(await page.evaluate(() => document.querySelector('#pdf-scroll').classList.contains('locked')));
+      if (fitCheck) check(`${tag} paper: page fits the width`, fit.sideways <= 1 && fit.page > fit.room * 0.8, JSON.stringify(fit));
 
       await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
       await page.waitForSelector('#action-bar:not(.hidden)');

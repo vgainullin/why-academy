@@ -929,6 +929,7 @@ async function openDoc(docId, page, annoId, query) {
     const zoomLabel = () => {
       const z = Math.round(view.zoom * 100);
       $('#zoom-fit').textContent = z === 100 ? 'Fit' : z + '%';
+      $('#view-doc').classList.toggle('zoomed', z !== 100);
       $('#zoom-fit').title = z === 100 ? 'Fit width' : `Zoom ${z}% of fit width: tap to fit`;
     };
     zoomLabel();

@@ -8,6 +8,7 @@
   --paper-bg: #e5e7eb;
   height: 100dvh;
   overflow: hidden;
+  touch-action: manipulation; /* no double-tap zoom of the whole interface */
   display: flex;
   flex-direction: column;
   /* landscape phones: keep clear of the notch */
@@ -276,6 +277,8 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
+/* Phone, text column fitted (pdf-view.js): up and down only. */
+.pdf-scroll.locked { overflow-x: hidden; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 16px; width: max-content; min-width: 100%; }
 .pdf-page {
   position: relative;
@@ -988,7 +991,10 @@ a.wl-trashed { text-decoration: line-through; }
   .doc-toolbar .history-group { grid-area: 1 / 1; }
   .doc-toolbar .page-indicator { grid-area: 1 / 2; justify-content: center; }
   .doc-toolbar .tool-group-end { grid-area: 1 / 3; }
-  .doc-toolbar .zoom-group { display: none; }
+  /* Pinched in: the page number gives way to the zoom chip, which fits again. */
+  .doc-toolbar .zoom-group { grid-area: 1 / 2; justify-content: center; }
+  #view-doc:not(.zoomed) .zoom-group, #view-doc.zoomed .page-indicator { display: none; }
+  #view-doc.zoomed #zoom-fit { display: inline-flex; }
   .doc-split { grid-area: 2 / 1 / 3 / 4; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
   #tool-group, #color-group, #clear-page { margin-bottom: env(safe-area-inset-bottom); }
   /* The tools take the whole bottom row; the color (or Clear ink) sits over its right end. */

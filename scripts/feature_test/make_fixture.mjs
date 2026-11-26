@@ -74,6 +74,8 @@ function pageStream(blocks, num) {
     y -= st.gap;
   }
   ops.push(`BT /F1 9 Tf 300 40 Td (${num}) Tj ET`);
+  // --book: like a printed book, odd and even pages have different margins.
+  if (process.argv.includes('--book')) return `q 1 0 0 1 ${num % 2 ? -40 : 40} 0 cm\n${ops.join('\n')}\nQ`;
   return ops.join('\n');
 }
 

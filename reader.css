@@ -277,8 +277,10 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
-/* Phone, text column fitted (pdf-view.js): up and down only. */
+/* Phone at fit (pdf-view.js locked): up and down only; each page's print centred by --centre. */
 .pdf-scroll.locked { overflow-x: hidden; }
+.pdf-scroll.locked .pdf-pages { width: 100%; align-items: flex-start; }
+.pdf-scroll.locked .pdf-page { margin-left: 50%; translate: var(--centre, -50%) 0; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 16px; width: max-content; min-width: 100%; }
 .pdf-page {
   position: relative;

@@ -135,15 +135,19 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       }).map(el => el.textContent.trim() || el.title));
       check(`${tag} paper: every tool can be tapped`, !hiddenTools.length, hiddenTools.join(', '));
       if (device === 'phone') {
-        // The text column fills the screen, centred, and stays there while scrolling.
-        const column = () => page.evaluate(() => {
+        // Each page's print fills the screen, centred, though the fixture's odd and
+        // even pages have different margins (--book), and stays there while scrolling.
+        await page.waitForFunction(() => document.querySelector('#pdf-scroll').classList.contains('locked') && document.querySelector('.pdf-page[data-page="2"] .textLayer span'));
+        const column = (n = 1) => page.evaluate(n => {
           const s = document.querySelector('#pdf-scroll');
-          const spans = [...document.querySelectorAll('.pdf-page[data-page="1"] .textLayer span')].map(e => e.getBoundingClientRect()).filter(r => r.width > 0);
+          const spans = [...document.querySelectorAll(`.pdf-page[data-page="${n}"] .textLayer span`)].map(e => e.getBoundingClientRect()).filter(r => r.width > 0);
           const l = Math.min(...spans.map(r => r.left)), r = Math.max(...spans.map(r => r.right));
           return { locked: s.classList.contains('locked'), left: Math.round(l), right: Math.round(s.clientWidth - r), fill: (r - l) / s.clientWidth };
-        });
+        }, n);
         const c = await column();
         check(`${tag} paper: text column fills the screen`, c.locked && c.fill > 0.85 && Math.abs(c.left - c.right) < 12, JSON.stringify(c));
+        const c2 = await column(2);
+        check(`${tag} paper: next page's column centred too`, Math.abs(c2.left - c2.right) < 12, JSON.stringify(c2));
         // Mobile WebKit has no wheel or touch-drag here: check the scroller cannot pan sideways, then scroll down.
         await page.evaluate(() => document.querySelector('#pdf-scroll').scrollBy({ top: 400, behavior: 'instant' }));
         await page.waitForTimeout(400);

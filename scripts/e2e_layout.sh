@@ -13,6 +13,6 @@ source "$ROOT/scripts/feature_test/isolated_server.sh"
 trap 'stop_isolated_server; rm -rf "$RUN"' EXIT
 
 start_isolated_server "$RUN"
-node "$ROOT/scripts/feature_test/make_fixture.mjs" "$RUN/attention-note.pdf"
+node "$ROOT/scripts/feature_test/make_fixture.mjs" "$RUN/attention-note.pdf" --book
 E2E_ORIGIN="$ORIGIN" E2E_TOKEN="$TOKEN" E2E_FIXTURE="$RUN/attention-note.pdf" E2E_OUT="$OUT" \
   node "$ROOT/tests/e2e/layout.e2e.mjs"

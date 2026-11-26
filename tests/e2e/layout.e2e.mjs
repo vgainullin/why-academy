@@ -1,0 +1,222 @@
+// Reader layout check: walks the main screens in WebKit at phone, iPad and
+// laptop sizes, light and dark, saves a screenshot of each and fails on
+// layout faults (sideways page overflow, controls off screen, small tap
+// targets). Run through scripts/e2e_layout.sh. AI calls are stubbed.
+//
+// Env: E2E_ORIGIN, E2E_TOKEN, E2E_FIXTURE, E2E_OUT, LAYOUT_ONLY (device names, comma-separated).
+
+import { webkit } from 'playwright-core';
+import { readFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const ROOT = new URL('../..', import.meta.url).pathname;
+const B = process.env.E2E_ORIGIN;
+const token = process.env.E2E_TOKEN;
+const FIXTURE = process.env.E2E_FIXTURE;
+const OUT = process.env.E2E_OUT || '.';
+if (!B || !token || !FIXTURE) throw new Error('Run through scripts/e2e_layout.sh');
+const kit = `const __WA_CONFIG = ${JSON.stringify({ token, origin: B, openrouterKey: 'sk-or-test' })};\n` + readFileSync(ROOT + 'scripts/feature_test/testkit.js', 'utf8');
+
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
+const DEVICES = {
+  // iPhone 17: 402x874 points; Safari's bars leave about 720 of the height.
+  phone: { viewport: { width: 402, height: 720 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, userAgent: IPHONE_UA },
+  'phone-wide': { viewport: { width: 874, height: 340 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, userAgent: IPHONE_UA },
+  ipad: { viewport: { width: 834, height: 1194 }, deviceScaleFactor: 2, hasTouch: true },
+  laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
+};
+const only = (process.env.LAYOUT_ONLY || '').split(',').filter(Boolean);
+const EXPLANATION = '**In one sentence:** large logits push the softmax into a flat region.\n\n1. **In plain terms** - the scores grow with $\\sqrt{d_k}$, so one entry dominates.\n2. **Why it matters** - the gradient there is close to zero:\n\n$$\\frac{\\partial\\,\\mathrm{softmax}(z)_i}{\\partial z_j} = s_i(\\delta_{ij} - s_j)$$\n\n3. **Check yourself** - what happens to the variance when you divide by $\\sqrt{d_k}$?';
+
+let failures = 0;
+const check = (name, ok, extra = '') => {
+  if (!ok) failures++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (extra ? ' -- ' + extra : ''));
+};
+
+let imported = false;
+for (const [device, opts] of Object.entries(DEVICES)) {
+  if (only.length && !only.includes(device)) continue;
+  for (const theme of ['light', 'dark']) {
+    // A stored profile: WebKit cannot keep PDFs (blobs) in IndexedDB in a throwaway one.
+    const ctx = await webkit.launchPersistentContext(mkdtempSync(join(tmpdir(), 'why-layout-')), { ...opts, colorScheme: theme });
+    await ctx.addInitScript(kit);
+    // WebKit will not store a Secure cookie for http://localhost, so the session goes on each API call.
+    // It also hides a Blob body from the proxy; the only PUT with one is the fixture upload.
+    await ctx.route(B + '/api/**', async route => route.fulfill({ response: await route.fetch({ postData: route.request().postDataBuffer() ?? (route.request().method() === 'PUT' ? readFileSync(FIXTURE) : undefined), headers: { ...route.request().headers(), cookie: '__Host-wa_session=' + token } }) }));
+    await ctx.route('https://openrouter.ai/**', route => {
+      if (route.request().postData().includes('FRONT:')) return route.fulfill({ json: { choices: [{ message: { content: 'FRONT:\nWhat does an attention layer map?\nBACK:\nQueries, keys and values to a weighted sum of the values.' } }] } });
+      const sse = (EXPLANATION.match(/.{1,40}/gs) || []).map(p => `data: ${JSON.stringify({ choices: [{ delta: { content: p } }] })}\n\n`).join('') + 'data: [DONE]\n\n';
+      return JSON.parse(route.request().postData()).stream
+        ? route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: sse })
+        : route.fulfill({ json: { choices: [{ message: { content: EXPLANATION } }] } });
+    });
+    const page = ctx.pages()[0] || await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('response', r => { if (r.status() >= 400) errors.push(r.status() + ' ' + r.url()); });
+    const tag = `${device}/${theme}`;
+    mkdirSync(`${OUT}/${device}-${theme}`, { recursive: true });
+    let n = 0;
+    // A screenshot plus the checks every screen must pass.
+    const screen = async name => {
+      await page.waitForTimeout(350);
+      await page.screenshot({ path: `${OUT}/${device}-${theme}/${String(++n).padStart(2, '0')}-${name}.png` });
+      const f = await page.evaluate(() => {
+        const vw = innerWidth, vh = innerHeight;
+        const shown = el => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
+        };
+        const label = el => (el.id ? '#' + el.id : '') + '.' + String(el.className).split(' ')[0] + ' "' + (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 16) + '"';
+        // Inside a sideways scroller a control may sit off screen by design.
+        const scrolled = el => {
+          for (let p = el.parentElement; p; p = p.parentElement) {
+            if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) return true;
+          }
+          return false;
+        };
+        const controls = [...document.querySelectorAll('button, summary, .btn-small, input:not([type=hidden]), select, textarea, a.side-item')].filter(shown);
+        const off = controls.filter(el => {
+          const r = el.getBoundingClientRect();
+          return (r.right > vw + 1 || r.left < -1) && !scrolled(el) && !el.closest('.pdf-pages');
+        }).map(label);
+        const coarse = matchMedia('(pointer: coarse)').matches;
+        const small = !coarse ? [] : controls.filter(el => {
+          const r = el.getBoundingClientRect();
+          return (r.height < 40 || r.width < 40) && r.top < vh && r.bottom > 0 && !/checkbox|radio/.test(el.type) && !el.closest('.pdf-pages, .note-title');
+        }).map(el => label(el) + ' ' + Math.round(el.getBoundingClientRect().width) + 'x' + Math.round(el.getBoundingClientRect().height));
+        const fixed = [...document.querySelectorAll('#action-bar, #dialog[open], .settings-modal-panel, #toast, .account-pop, .swatch-menu, .zoom-menu')].filter(shown).filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.left < -1 || r.right > vw + 1 || r.top < -1 || r.bottom > vh + 1;
+        }).map(label);
+        return { pageWide: document.documentElement.scrollWidth - vw, off, small, fixed };
+      });
+      check(`${tag} ${name}: page does not scroll sideways`, f.pageWide <= 1, f.pageWide + 'px wider');
+      check(`${tag} ${name}: controls on screen`, !f.off.length, f.off.join(', '));
+      check(`${tag} ${name}: tap targets 40px or more`, !f.small.length, f.small.join(', '));
+      check(`${tag} ${name}: popups inside the screen`, !f.fixed.length, f.fixed.join(', '));
+    };
+    const openSidebar = async () => {
+      if (await page.evaluate(() => document.body.classList.contains('sidebar-closed'))) await page.click('#sidebar-toggle');
+    };
+    try {
+      await page.goto(B + '/reader');
+      await page.waitForFunction(() => document.querySelector('#sync-status').dataset.state === 'synced');
+      if (!imported) {
+        await page.setInputFiles('#file-input', FIXTURE);
+        await page.waitForSelector('.pdf-page[data-page="1"] .textLayer span');
+        imported = true;
+        await page.goto(B + '/reader');
+        await page.waitForFunction(() => document.querySelector('#sync-status').dataset.state === 'synced');
+      }
+      await openSidebar();
+      await page.waitForSelector('#doc-list .side-item');
+      await screen('library');
+
+      await page.click('#doc-list .side-item');
+      await page.waitForSelector('.pdf-page[data-page="1"] .textLayer span');
+      await screen('paper');
+      const fit = await page.evaluate(() => {
+        const p = document.querySelector('.pdf-page').getBoundingClientRect();
+        const s = document.querySelector('#pdf-scroll');
+        return { page: Math.round(p.width), room: s.clientWidth, sideways: s.scrollWidth - s.clientWidth };
+      });
+      const bar = await page.evaluate(() => {
+        const t = document.querySelector('.doc-toolbar');
+        return getComputedStyle(t).display === 'contents' ? 0 : t.scrollWidth - t.clientWidth;
+      });
+      check(`${tag} paper: toolbar shows every control without scrolling`, bar <= 1, bar + 'px hidden');
+      const hiddenTools = await page.evaluate(() => [...document.querySelectorAll('#view-doc .tool, #view-doc .tool-group-end button, #color-group > .swatch')].filter(el => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !hit || !(hit === el || el.contains(hit));
+      }).map(el => el.textContent.trim() || el.title));
+      check(`${tag} paper: every tool can be tapped`, !hiddenTools.length, hiddenTools.join(', '));
+      check(`${tag} paper: page fits the width`, fit.sideways <= 1 && fit.page > fit.room * 0.8, JSON.stringify(fit));
+
+      await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
+      await page.waitForSelector('#action-bar:not(.hidden)');
+      await screen('selection');
+
+      await page.locator('#action-bar .action-btn:text-is("Explain")').click();
+      await page.waitForSelector('#dialog[open]');
+      await screen('explain-dialog');
+      await page.fill('#dialog textarea, #dialog input[type="text"]', 'Why does it saturate?');
+      await page.click('#dialog .btn-primary');
+      await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
+      // Saving the mark drops the selection; a selection made before that would go with it.
+      await page.waitForFunction(() => getSelection().isCollapsed);
+      await page.waitForTimeout(400);
+
+      await page.evaluate(() => __wa.selectText(1, 'An attention layer maps'));
+      await page.waitForSelector('#action-bar:not(.hidden)');
+      await page.locator('#action-bar .action-btn:text-is("Card")').click();
+      await page.waitForSelector('#dialog[open]');
+      await screen('card-dialog');
+      await page.keyboard.press('Escape');
+
+      if (device === 'phone' && theme === 'light') {
+        // No Pencil has touched this browser: Select is the tool, and a finger draws once Pen is picked.
+        check(`${tag}: Select is the starting tool`, await page.evaluate(() => document.body.dataset.tool) === 'select');
+        const strokes = () => page.evaluate(async () => (await __wa.serverItems('ink')).reduce((n, it) => n + (it.deleted ? 0 : it.data.strokes.length), 0));
+        await page.evaluate(() => __wa.penOnPage(1, 0.2, 0.6, 0.8, 'touch'));
+        await page.click('.tool[data-tool="pen"]');
+        await page.evaluate(() => __wa.penOnPage(1, 0.2, 0.6, 0.85, 'touch'));
+        let drawn = 0;
+        for (let i = 0; i < 20 && drawn < 1; i++) {
+          await page.waitForTimeout(500);
+          drawn = await strokes();
+        }
+        check(`${tag}: a finger draws with Pen and not with Select`, drawn === 1, drawn + ' strokes');
+        await page.click('.tool[data-tool="select"]');
+      }
+      for (const [btn, name] of [['#toggle-contents', 'contents'], ['#toggle-panel', 'marks']]) {
+        await page.click(btn);
+        await page.waitForSelector('#panel:not(.hidden)');
+        await screen(name);
+        await page.click('#panel .panel-close');
+      }
+      await page.click('#toggle-notebook');
+      await page.waitForSelector('#doc-notebook:not(.hidden)');
+      await screen('notebook');
+      await page.click('#toggle-notebook');
+
+      await openSidebar();
+      await page.click('#open-study');
+      await page.waitForSelector('.explain-card .followup-form');
+      await screen('study');
+
+      await page.click('#account-menu summary');
+      await screen('account-menu');
+      const themes = [];
+      for (let i = 0; i < 3; i++) {
+        themes.push(await page.evaluate(() => document.documentElement.dataset.theme));
+        if (i < 2) {
+          if (!await page.isVisible('#theme-btn')) await page.click('#account-menu summary');
+          await page.click('#theme-btn');
+        }
+      }
+      const other = theme === 'dark' ? 'light' : 'dark';
+      check(`${tag}: theme button switches and switches back`, themes.join() === [theme, other, theme].join(), themes.join());
+      if (!await page.isVisible('#settings-btn')) await page.click('#account-menu summary');
+      await page.click('#settings-btn');
+      await page.waitForSelector('#settings-modal:not(.hidden)');
+      await screen('settings');
+      await page.click('#settings-cancel');
+
+      await openSidebar();
+      await page.click('#new-note');
+      await page.waitForSelector('#view-note:not(.hidden) .note-title');
+      await screen('note');
+      check(`${tag}: no page errors`, !errors.length, errors.join(' | '));
+    } catch (e) {
+      check(`${tag}: walk completes`, false, e.message.split('\n')[0] + ' ' + errors.join(' | '));
+      await page.screenshot({ path: `${OUT}/${device}-${theme}/99-stuck.png` }).catch(() => {});
+    }
+    await ctx.close();
+  }
+}
+console.log(failures ? `${failures} FAILED` : 'ALL PASS');
+process.exit(failures ? 1 : 0);

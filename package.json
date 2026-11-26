@@ -14,6 +14,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply why-academy --remote -c worker/wrangler.toml",
     "deploy": "wrangler deploy -c worker/wrangler.toml",
     "test:e2e": "scripts/e2e_reader.sh",
+    "test:layout": "scripts/e2e_layout.sh",
     "test:feature": "scripts/feature_test.sh"
   },
   "repository": {

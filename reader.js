@@ -46,6 +46,10 @@ const COLOR_NAMES = {
   '#fde047': 'Yellow', '#86efac': 'Green', '#f9a8d4': 'Pink', '#93c5fd': 'Blue',
 };
 const NARROW = matchMedia('(max-width: 900px)');
+// Set by the first Apple Pencil touch. With a Pencil, fingers scroll and the
+// Pencil draws; without one (a phone, a bare iPad) fingers draw with the
+// drawing tools and Select scrolls.
+const hasPen = () => localStorage.getItem('reader.pen') === '1';
 // Up to iPad landscape: the library beside a paper (and its notebook) leaves
 // the page too little room, so opening a paper puts the library away.
 const CRAMPED = matchMedia('(max-width: 1279px)');
@@ -58,7 +62,7 @@ const state = {
   noteId: null,
   pdf: null,
   tool: {
-    tool: matchMedia('(pointer: coarse)').matches ? 'pen' : 'select',
+    tool: hasPen() ? 'pen' : 'select',
     color: INK_COLORS[0],
     hlColor: HIGHLIGHT_COLORS[0],
     // Pen and highlighter keep their own sizes, as in GoodNotes.
@@ -894,6 +898,7 @@ async function openDoc(docId, page, annoId, query) {
 
     const view = new PdfView(scroll, {
       getTool,
+      fingersDraw: () => !hasPen(),
       onInkAdd: (p, stroke) => inkAdded(docId, p, stroke),
       onInkErase: (p, ids, gesture) => inkErased(docId, p, ids, 'Erase', gesture),
       onInkTransform: (p, before, after) => inkReplaced(docId, p, before, after),
@@ -1532,6 +1537,7 @@ function askWhatToExplain(context) {
   return promptDialog('What do you want explained?', '', {
     multiline: true,
     enterSaves: true,
+    okLabel: 'Explain',
     context,
     placeholder: 'e.g. why does this step follow? (empty: explain the whole part)',
   });
@@ -1715,7 +1721,7 @@ function promptDialog(title, value = '', opts = {}) {
       ${opts.multiline ? '<textarea rows="4"></textarea>' : '<input type="text">'}
       <div class="dialog-actions">
         <button value="cancel" class="btn btn-secondary">Cancel</button>
-        <button value="ok" class="btn btn-primary">Save</button>
+        <button value="ok" class="btn btn-primary">${opts.okLabel || 'Save'}</button>
       </div>
     </form>`;
   dlg.querySelector('h3').textContent = title;
@@ -2763,9 +2769,6 @@ function wire() {
   renderDebugMode();
   if (window.WhyDebug) window.WhyDebug.onChange(renderDebugMode);
   $('#bug-btn').addEventListener('click', () => reportBug().catch(e => reportError('Bug report failed', e)));
-  const debugBox = $('#settings-debug');
-  debugBox.checked = !!(window.WhyDebug && window.WhyDebug.enabled());
-  debugBox.addEventListener('change', () => window.WhyDebug && window.WhyDebug.setEnabled(debugBox.checked));
   addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'B' || e.key === 'b') && window.WhyDebug && window.WhyDebug.enabled()) {
       e.preventDefault();
@@ -2894,6 +2897,7 @@ function wire() {
 
   // Tap on a mark -> its actions. Clicks that end a pen stroke do not count.
   let lastPointer = 'mouse';
+  addEventListener('pointerdown', e => { if (e.pointerType === 'pen') localStorage.setItem('reader.pen', '1'); }, true);
   $('#pdf-scroll').addEventListener('pointerdown', e => { lastPointer = e.pointerType; }, true);
   $('#pdf-scroll').addEventListener('click', e => {
     if (!state.pdf || !window.getSelection().isCollapsed) return;

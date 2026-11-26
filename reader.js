@@ -23,6 +23,7 @@ import {
   WIKILINK,
 } from './lib/vault/model.js';
 import { PdfView, readPdfInfo } from './lib/vault/pdf-view.js';
+import { TouchSelect } from './lib/vault/touch-select.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
@@ -50,6 +51,9 @@ const NARROW = matchMedia('(max-width: 900px)');
 // Pencil draws; without one (a phone, a bare iPad) fingers draw with the
 // drawing tools and Select scrolls.
 const hasPen = () => localStorage.getItem('reader.pen') === '1';
+// Touch screens with no Pencil select text with our word-snapping handles (TouchSelect).
+const COARSE = matchMedia('(pointer: coarse)');
+const fingerSelects = () => COARSE.matches && !hasPen();
 // Up to iPad landscape: the library beside a paper (and its notebook) leaves
 // the page too little room, so opening a paper puts the library away.
 const CRAMPED = matchMedia('(max-width: 1279px)');
@@ -164,6 +168,7 @@ function relativeTime(t) {
 // ── Toast ──
 
 let toastTimer = null;
+let touchSel = { clear() {} }; // a TouchSelect once the page is set up
 // action: optional { label, run } shown as a button in the toast.
 function toast(msg, isError, action) {
   const el = $('#toast');
@@ -881,6 +886,7 @@ async function openDoc(docId, page, annoId, query) {
     state.panelFilter = 'all';
     $('#view-title').textContent = doc.data.title;
     const scroll = $('#pdf-scroll');
+    touchSel.clear();
     scroll.innerHTML = '<div class="loading">Loading PDF...</div>';
 
     let bytes;
@@ -1274,12 +1280,15 @@ function wireSplitHandle() {
 function currentSelectionTarget() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const range = sel.getRangeAt(0);
+  return rangeTarget(sel.getRangeAt(0), sel.toString());
+}
+
+function rangeTarget(range, text) {
   const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
   const pageEl = startEl && startEl.closest('.pdf-page');
   if (!pageEl || !startEl.closest('.textLayer')) return null;
   // Capped at the vault's limit; a select-all highlight still works.
-  const quote = sel.toString().replace(/\s+/g, ' ').trim().slice(0, 20_000);
+  const quote = text.replace(/\s+/g, ' ').trim().slice(0, 20_000);
   if (!quote) return null;
   const box = pageEl.getBoundingClientRect();
   const rects = [...range.getClientRects()]
@@ -1397,6 +1406,7 @@ function positionBar(target) {
 
 function hideActions() {
   $('#action-bar').classList.add('hidden');
+  if (state.target && state.target.kind === 'selection') touchSel.clear();
   state.target = null;
   if (state.pdf && state.pdf.zipped) state.pdf.closeZip();
 }
@@ -1447,6 +1457,7 @@ async function commitAnno(p, patch = {}) {
   p.anno = await trackedPut('anno', p.anno.id, { ...p.anno.data, ...patch });
   p.saved = true;
   window.getSelection().removeAllRanges();
+  touchSel.clear();
   return p.anno;
 }
 
@@ -2896,9 +2907,34 @@ function wire() {
     }, 250);
   });
 
+  touchSel = new TouchSelect($('#pdf-scroll'), {
+    enabled: () => fingerSelects() && state.tool.tool === 'select',
+    canStartAt: (x, y) => !!state.pdf && !state.pdf.annoAt(x, y),
+    onChange: (range, { dragging }) => {
+      // The actions step aside while a handle moves.
+      if (dragging) return $('#action-bar').classList.add('hidden');
+      const frag = range && range.cloneContents();
+      if (frag) for (const br of frag.querySelectorAll('br')) br.replaceWith(' ');
+      const t = frag && rangeTarget(range, frag.textContent);
+      if (!t) {
+        if (state.target && state.target.kind === 'selection') hideActions();
+        return;
+      }
+      // Below the end handle's knob, not over it.
+      t.anchor = { left: t.anchor.left, width: t.anchor.width, top: t.anchor.top - 24, bottom: t.anchor.bottom + 24 };
+      showActions(t);
+    },
+  });
+
   // Tap on a mark -> its actions. Clicks that end a pen stroke do not count.
   let lastPointer = 'mouse';
-  addEventListener('pointerdown', e => { if (e.pointerType === 'pen') localStorage.setItem('reader.pen', '1'); }, true);
+  addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'pen') return;
+    localStorage.setItem('reader.pen', '1');
+    document.body.classList.remove('finger-select');
+  }, true);
+  document.body.classList.toggle('finger-select', fingerSelects());
+  COARSE.addEventListener('change', () => document.body.classList.toggle('finger-select', fingerSelects()));
   $('#pdf-scroll').addEventListener('pointerdown', e => { lastPointer = e.pointerType; }, true);
   $('#pdf-scroll').addEventListener('click', e => {
     if (!state.pdf || !window.getSelection().isCollapsed) return;

@@ -36,6 +36,7 @@ const check = (name, ok, extra = '') => {
 };
 
 let imported = false;
+let explained = false;
 for (const [device, opts] of Object.entries(DEVICES)) {
   if (only.length && !only.includes(device)) continue;
   for (const theme of ['light', 'dark']) {
@@ -160,21 +161,41 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       const fitCheck = !(await page.evaluate(() => document.querySelector('#pdf-scroll').classList.contains('locked')));
       if (fitCheck) check(`${tag} paper: page fits the width`, fit.sideways <= 1 && fit.page > fit.room * 0.8, JSON.stringify(fit));
 
-      await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
+      // Touch screens with no Pencil select with a tap and the word-snapping handles.
+      const fingers = await page.evaluate(() => document.body.classList.contains('finger-select'));
+      check(`${tag} paper: fingers select with handles exactly on touch screens`, fingers === (device !== 'laptop'));
+      const select = text => page.evaluate(([f, t]) => f ? __wa.fingerSelect(1, t) : __wa.selectText(1, t), [fingers, text]);
+      // The first run's explanation marks its passage, and a tap on a mark opens the mark.
+      // Later runs drag the handle over a line break.
+      const phrase = explained ? 'square root of the key dimension. Without the scale' : 'softmax saturates, and gradients vanish';
+      const lines = await select(phrase);
       await page.waitForSelector('#action-bar:not(.hidden)');
       await screen('selection');
+      if (fingers) {
+        const s = await page.evaluate(() => ({ native: getSelection().isCollapsed, handles: document.querySelectorAll('.pdf-page .tsel-handle').length }));
+        check(`${tag} paper: finger selection drawn with two handles, iOS selection unused`, lines >= (explained ? 2 : 1) && s.handles === 2 && s.native, JSON.stringify({ lines, ...s }));
+      }
 
       await page.locator('#action-bar .action-btn:text-is("Explain")').click();
       await page.waitForSelector('#dialog[open]');
       await screen('explain-dialog');
-      await page.fill('#dialog textarea, #dialog input[type="text"]', 'Why does it saturate?');
-      await page.click('#dialog .btn-primary');
-      await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
-      // Saving the mark drops the selection; a selection made before that would go with it.
-      await page.waitForFunction(() => getSelection().isCollapsed);
+      const passage = await page.evaluate(() => document.querySelector('#dialog').textContent.replace(/\s+/g, ' '));
+      check(`${tag} paper: Explain gets the whole selected passage`, passage.includes(phrase), passage.slice(0, 160));
+      if (!explained) {
+        await page.fill('#dialog textarea, #dialog input[type="text"]', 'Why does it saturate?');
+        await page.click('#dialog .btn-primary');
+        await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
+        // Saving the mark drops the selection; a selection made before that would go with it.
+        await page.waitForFunction(() => getSelection().isCollapsed && !document.querySelector('.pdf-page .tsel'));
+        explained = true;
+      } else {
+        // One explanation serves every run; the passage stays unmarked, so each run selects it afresh.
+        await page.click('#dialog .btn-secondary');
+        await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
+      }
       await page.waitForTimeout(400);
 
-      await page.evaluate(() => __wa.selectText(1, 'An attention layer maps'));
+      await select('An attention layer maps');
       await page.waitForSelector('#action-bar:not(.hidden)');
       await page.locator('#action-bar .action-btn:text-is("Card")').click();
       await page.waitForSelector('#dialog[open]');

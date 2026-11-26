@@ -700,6 +700,19 @@ a.wl-missing { color: var(--muted); border-bottom-style: dashed; }
 }
 .textLayer.selecting .endOfContent { top: 0; }
 
+/* Finger selection (lib/vault/touch-select.js): iOS's own selection and menu stay off. */
+.finger-select .textLayer, .finger-select .textLayer span { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tsel { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.tsel-rect { position: absolute; background: rgba(0, 0, 255, 0.25); border-radius: 2px; }
+.tsel-handle { position: absolute; z-index: 5; width: 2px; margin-left: -1px; background: var(--accent); touch-action: none; }
+.tsel-handle::after { content: ''; position: absolute; left: -6px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
+.tsel-handle.start::after { top: -13px; }
+.tsel-handle.end::after { bottom: -13px; }
+/* A thumb-sized grip around the knob. */
+.tsel-handle::before { content: ''; position: absolute; left: -22px; width: 44px; height: 44px; }
+.tsel-handle.start::before { top: -36px; }
+.tsel-handle.end::before { bottom: -36px; }
+
 /* ── Review fixes: compact toolbar, panel close, status, brief ── */
 
 .tool-group { position: relative; }

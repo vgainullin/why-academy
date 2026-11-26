@@ -11,13 +11,16 @@ Verification is 100% deterministic using SymPy inside the browser. No AI grading
 ## Existing Functionality & Features
 
 ### 1. Interactive Lessons
-The platform features four fully implemented interactive lessons spanning physics, mathematics, and statistics:
+The platform features five fully implemented interactive lessons spanning physics, mathematics, and statistics:
 *   **L1: The Single Spring (Physics &middot; Oscillations)**
     *   *Path:* `lesson.html?lesson=lessons/physics/oscillations/01-single-spring.json`
     *   *Concept:* Explore Hooke's Law and harmonic motion, derive $\omega = \sqrt{\frac{k}{m}}$ from Newton's second law, and verify it numerically in NumPy.
 *   **C0.1: Functions as Machines (Math &middot; Calculus &middot; Pre-Calculus Bridge)**
     *   *Path:* `lesson.html?lesson=lessons/math/calculus/precalculus/01-functions-as-machines.json`
     *   *Concept:* Interactive compositions, decompositions, and inversions of function machines. Serves as the conceptual foundation for the chain rule.
+*   **C0.2: Logarithms: Multiplication Becomes Addition (Math &middot; Calculus &middot; Pre-Calculus Bridge)**
+    *   *Path:* `lesson.html?lesson=lessons/math/calculus/precalculus/02-logarithms.json`
+    *   *Concept:* A hands-on practical: derive the product, power and change-of-base laws from the exponent laws, drill them, then apply them to doubling times and decibels and compute a logarithm by bisection.
 *   **B1: The Unknown Planet (Math &middot; Bayesian Statistics)**
     *   *Path:* `lesson.html?lesson=lessons/math/bayesian-statistics/01-the-unknown-planet.json`
     *   *Concept:* Discover Bayesian inference, learn how beliefs sharpen following a $1/\sqrt{N}$ law of uncertainty, and derive Bayes' theorem.

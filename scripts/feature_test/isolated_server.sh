@@ -23,7 +23,11 @@ start_isolated_server() {
 
   # The seeded account is a trusted tester (bug reports); no GitHub token, so
   # filing stops before reaching GitHub.
-  "${wrangler[@]}" dev --port "$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
+  # setsid: the server tree (npx -> wrangler -> workerd, esbuild) gets its own process group,
+  # with SERVER_PID as its id. The group kills itself once this script ($$) is gone, so a
+  # caller killed before its EXIT trap runs (SIGKILL, agent timeout) still leaves nothing behind.
+  setsid bash -c 'parent=$1; shift; "$@" & while kill -0 "$parent" 2>/dev/null && kill -0 $! 2>/dev/null; do sleep 2; done; kill -- -$$' \
+    _ $$ "${wrangler[@]}" dev --port "$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     grep -q "Ready on" "$dir/server.log" && break
@@ -37,9 +41,10 @@ start_isolated_server() {
 
 stop_isolated_server() {
   [[ -n "${SERVER_PID:-}" ]] || return 0
-  # npx -> wrangler -> workerd: stop the whole tree, then anything left on the port.
-  pkill -P "$SERVER_PID" 2>/dev/null || true
-  kill "$SERVER_PID" 2>/dev/null || true
+  # Stop the whole process group (see start_isolated_server), then anything left on the port.
+  kill -- -"$SERVER_PID" 2>/dev/null || true
+  for _ in $(seq 1 20); do kill -0 -- -"$SERVER_PID" 2>/dev/null || break; sleep 0.25; done
+  kill -9 -- -"$SERVER_PID" 2>/dev/null || true
   lsof -ti "tcp:$PORT" 2>/dev/null | xargs kill 2>/dev/null || true
   SERVER_PID=""
 }

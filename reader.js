@@ -995,6 +995,19 @@ function itemsByAnno() {
   return map;
 }
 
+// The state of a mark's explanation, drawn as a chip at the end of the mark.
+function explainChip(anno, linked) {
+  const t = linked.filter(it => it.kind === 'task').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (!t) return null;
+  const gen = explainState(t);
+  if (gen === 'writing') return { state: 'writing', text: '…', title: 'Explanation being written' };
+  if (gen === 'failed' || gen === 'interrupted') return { state: 'failed', text: '!', title: 'Explanation failed: ' + (t.data.error || 'interrupted') };
+  if (!t.data.explanation) return null;
+  if (anno.data.status === 'understood' || t.data.status === 'done') return { state: 'understood', text: '✓', title: 'Explained, understood' };
+  const turns = 1 + (t.data.followups || []).length;
+  return { state: 'unclear', text: turns > 1 ? '?' + turns : '?', title: `Explained, not clear yet (${turns} ${turns > 1 ? 'answers' : 'answer'})` };
+}
+
 function refreshDocOverlays() {
   if (!state.pdf) return;
   const byAnno = itemsByAnno();
@@ -1013,7 +1026,7 @@ function refreshDocOverlays() {
       ...details,
       a.data.comment ? 'Comment: ' + a.data.comment : '',
     ].filter(Boolean).join('\n');
-    return { ...a, marker, markerTitle };
+    return { ...a, marker, markerTitle, chip: explainChip(a, linked) };
   });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
@@ -1745,6 +1758,7 @@ async function generateExplanation(taskId) {
     explaining.delete(taskId);
     liveText.delete(taskId);
     renderSidebar();
+    if (state.view === 'doc') refreshDocOverlays(); // the mark's chip leaves "writing"
     if (state.view === 'study' && !state.review) renderStudy();
   }
 }

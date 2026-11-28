@@ -171,6 +171,8 @@ try {
   await page.click('#panel [data-filter="unclear"]');
   check('filter shows unclear marks', (await page.locator('#panel .mark').count()) === 1);
   await page.click('#panel .panel-close');
+  const chipTitle = await page.getAttribute('.anno-chip', 'title').catch(() => '');
+  check('a failed explanation shows a failed chip on its mark', (await page.locator('.anno-chip-failed').count()) === 1, chipTitle);
 
   // equation LaTeX tidy
   await page.click('.tool[data-tool="region"]');

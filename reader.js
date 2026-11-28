@@ -1670,9 +1670,11 @@ function paperMaterial(anno) {
   }));
 }
 
-// Follow-up questions on an explanation. asking: the question being answered;
-// unsentAsk: a question whose answer failed, put back in the box to retry.
-// shortcut: an answer in flight is lost on reload (the question too), store a pending follow-up if that hurts
+// Follow-up questions on an explanation. asking: the question being answered
+// in this tab (also stored on the task as data.asking, so a reload shows it as
+// interrupted with Retry); unsentAsk: a question whose answer failed, put back
+// in the box to retry.
+// shortcut: a follow-up in flight in another tab shows as interrupted here, add a timestamp if that confuses
 const asking = new Map(); // taskId -> question
 const unsentAsk = new Map(); // taskId -> question
 
@@ -1685,6 +1687,7 @@ async function askFollowUp(taskId, question) {
   unsentAsk.delete(taskId);
   renderStudy();
   try {
+    await store.update(taskId, { asking: question });
     if (!anno) throw new Error('The marked passage was deleted');
     const answer = await answerFollowUp({
       docTitle: doc ? doc.data.title : '',
@@ -1700,10 +1703,11 @@ async function askFollowUp(taskId, question) {
       },
     });
     const now = store.get(taskId);
-    if (now) await store.update(taskId, { followups: [...(now.data.followups || []), { q: question, a: answer }] });
+    if (now) await store.update(taskId, { followups: [...(now.data.followups || []), { q: question, a: answer }], asking: undefined });
   } catch (e) {
     console.error('Follow-up failed', e);
     unsentAsk.set(taskId, question);
+    if (store.get(taskId)) await store.update(taskId, { asking: undefined }).catch(err => console.error('Could not clear the follow-up', err));
     toast('Follow-up failed: ' + friendlyError(e), true);
   } finally {
     asking.delete(taskId);
@@ -1733,8 +1737,8 @@ async function generateExplanation(taskId) {
     });
     // The task may have been undone while the model was writing.
     if (!store.get(taskId)) return;
-    // Follow-up questions were about the old explanation.
-    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined, followups: undefined });
+    // Follow-ups stay: they are the reader's own questions and answers.
+    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined });
     toast('Explanation ready in Study');
   } catch (e) {
     console.error('Explanation failed', e);
@@ -2440,14 +2444,18 @@ function explanationCard(t, archived) {
   el.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation || '', resolveLink);
   const thread = el.querySelector('.followups');
   const pending = asking.get(t.id);
-  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : [])]) {
+  const interrupted = !pending && t.data.asking;
+  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(interrupted ? [{ q: interrupted, interrupted }] : [])]) {
     const item = document.createElement('div');
     item.className = 'followup';
     item.innerHTML = '<p class="followup-q"></p><div class="md-view"></div>';
     item.querySelector('p').textContent = f.q;
     const answer = item.querySelector('div');
     if (f.a) answer.innerHTML = renderMarkdown(f.a, resolveLink);
-    else {
+    else if (f.interrupted) {
+      answer.innerHTML = '<p class="task-error">Interrupted before the answer arrived (the page was closed or reloaded).</p><button class="btn-small" data-retry-ask>Retry</button>';
+      answer.querySelector('[data-retry-ask]').addEventListener('click', () => askFollowUp(t.id, f.q));
+    } else {
       answer.dataset.live = t.id + ':f';
       answer.innerHTML = liveText.has(t.id + ':f')
         ? renderMarkdown(liveText.get(t.id + ':f'), resolveLink)
@@ -2457,7 +2465,7 @@ function explanationCard(t, archived) {
   }
   const askForm = el.querySelector('.followup-form');
   askForm.q.value = unsentAsk.get(t.id) || '';
-  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || explainState(t) === 'writing';
+  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || !!interrupted || explainState(t) === 'writing';
   askForm.addEventListener('submit', e => {
     e.preventDefault();
     const q = askForm.q.value.trim();

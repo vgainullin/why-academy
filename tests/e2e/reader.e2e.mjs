@@ -33,6 +33,7 @@ let slowDraft = false;
 let streamed = 0;
 let failExplain = true;
 let lastExplain = '';
+let reloadedAsk = false;
 await ctx.route('https://openrouter.ai/**', async route => {
   const body = JSON.parse(route.request().postData());
   const last = body.messages[body.messages.length - 1].content;
@@ -45,7 +46,13 @@ await ctx.route('https://openrouter.ai/**', async route => {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
   }
-  let reply = 'UNEXPECTED';
+  if (text === 'Reload mid-answer' && !reloadedAsk) {
+    // Stays unanswered while the page reloads.
+    reloadedAsk = true;
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
+  }
+  let reply = text === 'Reload mid-answer' ? 'Answered after the reload.' : 'UNEXPECTED';
   if (text.startsWith('Transcribe the mathematics')) reply = 'Var( q .k / \\text{sqrt}(d\\_k) ) = d\\_k / d\\_k = 1';
   else if (text.includes('FRONT:') && slowDraft) {
     await new Promise(r => setTimeout(r, 2500));
@@ -326,6 +333,19 @@ try {
   check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
   check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
   await shot('followup');
+  await page.fill('.explain-card .followup-form input', 'Reload mid-answer');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.waitForFunction(() => __wa.serverItems('task').then(ts => ts.some(t => t.data.asking === 'Reload mid-answer')), null, { timeout: 5000 }).catch(() => {});
+  await page.reload();
+  await page.waitForSelector('.explain-card .followup [data-retry-ask]', { timeout: 10000 }).catch(() => {});
+  check('a follow-up interrupted by a reload is still there, with Retry',
+    /Reload mid-answer/.test(await page.locator('.explain-card .followups').textContent()) && (await page.locator('.explain-card .followup [data-retry-ask]').count()) === 1);
+  await page.click('.explain-card .followup [data-retry-ask]');
+  await page.waitForFunction(() => /Answered after the reload/.test(document.querySelector('.explain-card .followups')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  check('Retry answers the interrupted follow-up', /Answered after the reload/.test(await page.locator('.explain-card .followups').textContent()));
+  await page.click('.explain-card [data-act="again"]');
+  await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 15000 }).catch(() => {});
+  check('Explain again keeps the follow-ups', /Why does it saturate\?/.test(await page.locator('.explain-card .followups').textContent()));
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

@@ -4,26 +4,35 @@
 # local D1/R2 state in DIR/state and one seeded, signed-in account.
 # Sets ORIGIN, TOKEN, SERVER_PID, PORT. stop_isolated_server stops it.
 
+# Run from $ROOT: wrangler resolves the [build] command from cwd.
+_wrangler() { (cd "$ROOT" && exec npx wrangler -c worker/wrangler.toml "$@"); }
+
+# npx -> sh -> node -> node -> workerd x2: killing one level leaves workerd.
+_kill_tree() {
+  local child
+  for child in $(pgrep -P "$1"); do _kill_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+
 start_isolated_server() {
   local dir="$1"
-  local wrangler=(npx wrangler -c "$ROOT/worker/wrangler.toml")
   mkdir -p "$dir/state"
   PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{console.log(s.address().port);s.close()})")
   ORIGIN="http://localhost:$PORT"
 
-  "${wrangler[@]}" d1 migrations apply why-academy --local --persist-to "$dir/state" > "$dir/setup.log" 2>&1
+  _wrangler d1 migrations apply why-academy --local --persist-to "$dir/state" > "$dir/setup.log" 2>&1
   TOKEN=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")
   local hash now
   hash=$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)
   now=$(node -e "console.log(Date.now())")
-  "${wrangler[@]}" d1 execute why-academy --local --persist-to "$dir/state" --command \
+  _wrangler d1 execute why-academy --local --persist-to "$dir/state" --command \
     "INSERT INTO accounts (id, display_name, created_at, last_login_at) VALUES ('feature-tester', 'Feature Tester', $now, $now);
      INSERT INTO account_sessions (id, account_id, created_at, expires_at) VALUES ('$hash', 'feature-tester', $now, $((now + 86400000)));" \
     >> "$dir/setup.log" 2>&1
 
   # The seeded account is a trusted tester (bug reports); no GitHub token, so
   # filing stops before reaching GitHub.
-  "${wrangler[@]}" dev --port "$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
+  _wrangler dev --port "$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     grep -q "Ready on" "$dir/server.log" && break
@@ -37,9 +46,8 @@ start_isolated_server() {
 
 stop_isolated_server() {
   [[ -n "${SERVER_PID:-}" ]] || return 0
-  # npx -> wrangler -> workerd: stop the whole tree, then anything left on the port.
-  pkill -P "$SERVER_PID" 2>/dev/null || true
-  kill "$SERVER_PID" 2>/dev/null || true
+  _kill_tree "$SERVER_PID"
+  wait "$SERVER_PID" 2>/dev/null || true
   lsof -ti "tcp:$PORT" 2>/dev/null | xargs kill 2>/dev/null || true
   SERVER_PID=""
 }

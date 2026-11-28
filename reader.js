@@ -1615,6 +1615,14 @@ async function withPaper(docId, fn) {
 // reload); Study offers Retry for it.
 const EXPLAIN_STALE_MS = 3 * 60 * 1000;
 const explaining = new Set();
+// One AbortController per request in flight: taskId (explanation) or
+// taskId + ':f' (follow-up). Stop aborts it.
+const stops = new Map();
+const STOPPED = 'Stopped.';
+function stopRequest(key) {
+  const c = stops.get(key);
+  if (c) c.abort(new Error(STOPPED));
+}
 
 // Explanations stream in: the text so far, shown in Study while it is written.
 const liveText = new Map(); // taskId -> markdown so far
@@ -1683,6 +1691,8 @@ async function askFollowUp(taskId, question) {
   const doc = anno && store.get(anno.data.docId);
   asking.set(taskId, question);
   unsentAsk.delete(taskId);
+  const stop = new AbortController();
+  stops.set(taskId + ':f', stop);
   renderStudy();
   try {
     if (!anno) throw new Error('The marked passage was deleted');
@@ -1694,6 +1704,7 @@ async function askFollowUp(taskId, question) {
       explanation: task.data.explanation,
       followups: task.data.followups,
       question,
+      stop,
       onDelta: text => {
         liveText.set(taskId + ':f', text);
         showLiveText();
@@ -1704,9 +1715,11 @@ async function askFollowUp(taskId, question) {
   } catch (e) {
     console.error('Follow-up failed', e);
     unsentAsk.set(taskId, question);
-    toast('Follow-up failed: ' + friendlyError(e), true);
+    const msg = friendlyError(e);
+    if (msg !== STOPPED) toast('Follow-up failed: ' + msg, true);
   } finally {
     asking.delete(taskId);
+    stops.delete(taskId + ':f');
     liveText.delete(taskId + ':f');
     if (state.view === 'study' && !state.review) renderStudy();
   }
@@ -1715,6 +1728,8 @@ async function askFollowUp(taskId, question) {
 async function generateExplanation(taskId) {
   if (explaining.has(taskId) || !store.get(taskId)) return;
   explaining.add(taskId);
+  const stop = new AbortController();
+  stops.set(taskId, stop);
   const task = store.get(taskId);
   const anno = store.get(task.data.annoId);
   const doc = anno && store.get(anno.data.docId);
@@ -1726,6 +1741,7 @@ async function generateExplanation(taskId) {
       quote: anno.data.quote || anno.data.latex,
       ...(await paperMaterial(anno)),
       question: task.data.question,
+      stop,
       onDelta: text => {
         liveText.set(taskId, text);
         showLiveText();
@@ -1740,9 +1756,10 @@ async function generateExplanation(taskId) {
     console.error('Explanation failed', e);
     if (store.get(taskId)) await store.update(taskId, { error: friendlyError(e), pending: undefined });
     const msg = friendlyError(e);
-    toast('Explanation failed: ' + msg, true, /API key/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
+    if (msg !== STOPPED) toast('Explanation failed: ' + msg, true, /API key/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
   } finally {
     explaining.delete(taskId);
+    stops.delete(taskId);
     liveText.delete(taskId);
     renderSidebar();
     if (state.view === 'study' && !state.review) renderStudy();
@@ -2452,6 +2469,12 @@ function explanationCard(t, archived) {
       answer.innerHTML = liveText.has(t.id + ':f')
         ? renderMarkdown(liveText.get(t.id + ':f'), resolveLink)
         : `<p class="muted" data-wait="${Date.now()}">Waiting for the model...</p>`;
+      const stopBtn = document.createElement('button');
+      stopBtn.className = 'btn-small';
+      stopBtn.dataset.stop = '';
+      stopBtn.textContent = 'Stop';
+      stopBtn.addEventListener('click', () => stopRequest(t.id + ':f'));
+      item.appendChild(stopBtn);
     }
     thread.appendChild(item);
   }
@@ -2473,6 +2496,7 @@ function explanationCard(t, archived) {
     const again = el.querySelector('[data-act="again"]');
     again.disabled = true;
     again.textContent = 'Writing a new one...';
+    if (stops.has(t.id)) again.insertAdjacentHTML('afterend', '<button class="btn btn-secondary" data-act="stop">Stop</button>');
     el.classList.add('is-writing');
     const body = el.querySelector('.explain-body');
     body.dataset.live = t.id;
@@ -2503,6 +2527,8 @@ function explanationCard(t, archived) {
       } else if (act === 'card') {
         if (!a) throw new Error('The marked passage was deleted');
         await cardDialog({ anno: a, saved: true }, a.data.type === 'region');
+      } else if (act === 'stop') {
+        stopRequest(t.id);
       } else if (act === 'again') {
         toast('Writing a new explanation...');
         generateExplanation(t.id);
@@ -2534,6 +2560,7 @@ function taskRow(t) {
     <span class="task-text md-inline"></span>
     ${sourceLink(t)}
     ${gen ? `<button class="btn-small" data-gen ${gen === 'writing' ? 'disabled' : ''}>${genLabel}</button>` : ''}
+    ${gen === 'writing' && stops.has(t.id) ? '<button class="btn-small" data-stop>Stop</button>' : ''}
     ${quote ? '<blockquote class="task-quote md-inline"></blockquote>' : ''}
     ${gen === 'writing' ? `<div class="md-view live-explain" data-live="${t.id}"><p class="muted" data-wait="${t.data.pending || Date.now()}">Waiting for the model...</p></div>` : ''}
     ${t.data.error || gen === 'interrupted' ? '<span class="task-error"></span>' : ''}`;
@@ -2551,6 +2578,7 @@ function taskRow(t) {
     err.after(b);
   }
   el.querySelector('input').addEventListener('change', () => store.update(t.id, { status: 'done' }).catch(e => reportError('Update failed', e)));
+  el.querySelector('[data-stop]')?.addEventListener('click', () => stopRequest(t.id));
   const genBtn = el.querySelector('[data-gen]');
   if (genBtn) genBtn.addEventListener('click', () => {
     genBtn.disabled = true;

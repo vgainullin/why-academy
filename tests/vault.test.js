@@ -340,6 +340,34 @@ describe('equation LaTeX tidy-up', async () => {
   });
 });
 
+describe('streamChat stop and idle timeout', async () => {
+  const { streamChat } = await import('../lib/vault/ai.js');
+  // A backend that opens a stream, sends one delta, then goes quiet forever.
+  const stall = () => {
+    globalThis.window = { WhyCommon: { chatRequest: () => ({ url: 'http://bridge.test', init: {}, backend: 'test' }) } };
+    globalThis.fetch = async (url, init) => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
+        init.signal.addEventListener('abort', () => c.error(init.signal.reason));
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+
+  test('a stream with no delta for the idle time fails with a retryable error', async () => {
+    stall();
+    const seen = [];
+    await assert.rejects(streamChat([], 10, 0, t => seen.push(t), undefined, 50), /sent nothing for .* Retry/);
+    assert.deepEqual(seen, ['Hi']);
+  });
+
+  test('Stop aborts the request with its own reason', async () => {
+    stall();
+    const stop = new AbortController();
+    const run = streamChat([], 10, 0, () => stop.abort(new Error('Stopped.')), stop, 5000);
+    await assert.rejects(run, /^Error: Stopped\.$/);
+  });
+});
+
 describe('card draft parsing', async () => {
   const { parseCardReply } = await import('../lib/vault/ai.js');
 

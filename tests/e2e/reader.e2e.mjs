@@ -45,6 +45,11 @@ await ctx.route('https://openrouter.ai/**', async route => {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
   }
+  if (text === 'Hang please') {
+    // A stalled backend: nothing comes back until the reader presses Stop.
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
+  }
   let reply = 'UNEXPECTED';
   if (text.startsWith('Transcribe the mathematics')) reply = 'Var( q .k / \\text{sqrt}(d\\_k) ) = d\\_k / d\\_k = 1';
   else if (text.includes('FRONT:') && slowDraft) {
@@ -326,6 +331,14 @@ try {
   check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
   check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
   await shot('followup');
+  await page.fill('.explain-card .followup-form input', 'Hang please');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.click('.explain-card .followup [data-stop]');
+  await page.waitForFunction(() => document.querySelector('.explain-card .followup-form input')?.value === 'Hang please', null, { timeout: 3000 }).catch(() => {});
+  check('Stop ends a follow-up and leaves the question in the box',
+    (await page.inputValue('.explain-card .followup-form input')) === 'Hang please' && await page.isEnabled('.explain-card .followup-form input')
+      && !(await page.locator('.explain-card .followup [data-stop]').count()) && !/Follow-up failed/.test(await page.textContent('#toast')));
+  await page.fill('.explain-card .followup-form input', '');
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

@@ -350,8 +350,14 @@ try {
   await page.click('.explain-card [data-act="stop"]');
   await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 5000 }).catch(() => {});
   hangExplain = false;
-  const explains = await page.evaluate(async () => (await __wa.serverItems('task')).filter(t => !t.deleted && t.data && t.data.type === 'explain')
-    .map(t => ({ explanation: !!t.data.explanation, error: t.data.error, pending: t.data.pending })));
+  // The server copy can lag the page; wait for the sync to carry the explanation.
+  let explains = [];
+  for (let i = 0; i < 30; i++) {
+    explains = await page.evaluate(async () => (await __wa.serverItems('task')).filter(t => !t.deleted && t.data && t.data.type === 'explain')
+      .map(t => ({ explanation: !!t.data.explanation, error: t.data.error, pending: t.data.pending })));
+    if (explains.some(t => t.explanation && !t.pending)) break;
+    await wait(500);
+  }
   const body = await page.textContent('.explain-card .explain-body').catch(() => 'no card');
   const toastText = await page.textContent('#toast');
   check('Stop on Explain again keeps the explanation, with no error',

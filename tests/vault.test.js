@@ -340,6 +340,24 @@ describe('equation LaTeX tidy-up', async () => {
   });
 });
 
+describe('friendly AI errors', async () => {
+  const { friendlyError } = await import('../lib/vault/ai.js');
+
+  test('the bridge is recognised by its own error bodies, other endpoints are not', () => {
+    assert.match(friendlyError(new Error('lmstudio HTTP 401: {"error":{"message":"Bad or missing bridge token"}}')), /endpoint token.*Settings/);
+    assert.match(friendlyError(new Error('lmstudio HTTP 429: {"error":{"message":"The bridge is busy"}}')), /busy with other questions/);
+    assert.match(friendlyError(new Error('AI service error: claude exited without a reply (code null)')), /stopped before it answered/);
+    // LM Studio or any other own endpoint keeps the generic wording.
+    assert.match(friendlyError(new Error('lmstudio HTTP 401: Unauthorized')), /rejected the API key/);
+    assert.match(friendlyError(new Error('openrouter HTTP 429: slow down')), /rate limiting/);
+  });
+
+  test('network failures are friendly, other TypeErrors keep their message', () => {
+    assert.match(friendlyError(new TypeError('Failed to fetch')), /Couldn't reach/);
+    assert.equal(friendlyError(new TypeError('x is undefined')), 'x is undefined');
+  });
+});
+
 describe('card draft parsing', async () => {
   const { parseCardReply } = await import('../lib/vault/ai.js');
 

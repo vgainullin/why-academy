@@ -8,15 +8,17 @@
 _wrangler() { (cd "$ROOT" && exec npx wrangler -c worker/wrangler.toml "$@"); }
 
 # npx -> sh -> node -> node -> workerd x2: killing one level leaves workerd.
-_kill_tree() {
+# All PIDs are collected before any kill, so wrangler cannot respawn workerd.
+_tree_pids() {
   local child
-  for child in $(pgrep -P "$1"); do _kill_tree "$child"; done
-  kill "$1" 2>/dev/null || true
+  echo "$1"
+  for child in $(pgrep -P "$1"); do _tree_pids "$child"; done
 }
 
 start_isolated_server() {
   local dir="$1"
   mkdir -p "$dir/state"
+  dir="$(cd "$dir" && pwd)" # _wrangler runs from $ROOT; --persist-to must not resolve there
   PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{console.log(s.address().port);s.close()})")
   ORIGIN="http://localhost:$PORT"
 
@@ -46,7 +48,10 @@ start_isolated_server() {
 
 stop_isolated_server() {
   [[ -n "${SERVER_PID:-}" ]] || return 0
-  _kill_tree "$SERVER_PID"
+  local pids
+  pids=$(_tree_pids "$SERVER_PID")
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   lsof -ti "tcp:$PORT" 2>/dev/null | xargs kill 2>/dev/null || true
   SERVER_PID=""

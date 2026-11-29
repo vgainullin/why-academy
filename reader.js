@@ -1630,6 +1630,14 @@ async function withPaper(docId, fn) {
 // reload); Study offers Retry for it.
 const EXPLAIN_STALE_MS = 3 * 60 * 1000;
 const explaining = new Set();
+// One AbortController per request in flight: taskId (explanation) or
+// taskId + ':f' (follow-up). Stop aborts it.
+const stops = new Map();
+const STOPPED = 'Stopped.';
+function stopRequest(key) {
+  const c = stops.get(key);
+  if (c) c.abort(new Error(STOPPED));
+}
 
 // Explanations stream in: the text so far, shown in Study while it is written.
 const liveText = new Map(); // taskId -> markdown so far
@@ -1671,9 +1679,12 @@ function paperMaterial(anno) {
   }));
 }
 
-// Follow-up questions on an explanation. asking: the question being answered;
-// unsentAsk: a question whose answer failed, put back in the box to retry.
-// shortcut: an answer in flight is lost on reload (the question too), store a pending follow-up if that hurts
+// Follow-up questions on an explanation. asking: the question being answered
+// in this tab. It is also stored on the task as data.asking = { q, at }: other
+// tabs and devices show it as in progress, and once older than
+// EXPLAIN_STALE_MS (like an explanation's pending) as interrupted with Retry.
+// unsentAsk: a question whose answer failed, put back in the box to retry; a
+// failed Retry must keep doing that and clear data.asking.
 const asking = new Map(); // taskId -> question
 const unsentAsk = new Map(); // taskId -> question
 
@@ -1684,8 +1695,11 @@ async function askFollowUp(taskId, question) {
   const doc = anno && store.get(anno.data.docId);
   asking.set(taskId, question);
   unsentAsk.delete(taskId);
+  const stop = new AbortController();
+  stops.set(taskId + ':f', stop);
   renderStudy();
   try {
+    await store.update(taskId, { asking: { q: question, at: Date.now() } });
     if (!anno) throw new Error('The marked passage was deleted');
     const answer = await answerFollowUp({
       docTitle: doc ? doc.data.title : '',
@@ -1695,19 +1709,23 @@ async function askFollowUp(taskId, question) {
       explanation: task.data.explanation,
       followups: task.data.followups,
       question,
+      stop,
       onDelta: text => {
         liveText.set(taskId + ':f', text);
         showLiveText();
       },
     });
     const now = store.get(taskId);
-    if (now) await store.update(taskId, { followups: [...(now.data.followups || []), { q: question, a: answer }] });
+    if (now) await store.update(taskId, { followups: [...(now.data.followups || []), { q: question, a: answer }], asking: undefined });
   } catch (e) {
     console.error('Follow-up failed', e);
     unsentAsk.set(taskId, question);
-    toast('Follow-up failed: ' + friendlyError(e), true);
+    if (store.get(taskId)) await store.update(taskId, { asking: undefined }).catch(err => console.error('Could not clear the follow-up', err));
+    const msg = friendlyError(e);
+    if (msg !== STOPPED) toast('Follow-up failed: ' + msg, true);
   } finally {
     asking.delete(taskId);
+    stops.delete(taskId + ':f');
     liveText.delete(taskId + ':f');
     if (state.view === 'study' && !state.review) renderStudy();
   }
@@ -1716,6 +1734,8 @@ async function askFollowUp(taskId, question) {
 async function generateExplanation(taskId) {
   if (explaining.has(taskId) || !store.get(taskId)) return;
   explaining.add(taskId);
+  const stop = new AbortController();
+  stops.set(taskId, stop);
   const task = store.get(taskId);
   const anno = store.get(task.data.annoId);
   const doc = anno && store.get(anno.data.docId);
@@ -1727,6 +1747,7 @@ async function generateExplanation(taskId) {
       quote: anno.data.quote || anno.data.latex,
       ...(await paperMaterial(anno)),
       question: task.data.question,
+      stop,
       onDelta: text => {
         liveText.set(taskId, text);
         showLiveText();
@@ -1734,16 +1755,18 @@ async function generateExplanation(taskId) {
     });
     // The task may have been undone while the model was writing.
     if (!store.get(taskId)) return;
-    // Follow-up questions were about the old explanation.
-    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined, followups: undefined });
+    // Follow-ups stay: they are the reader's own questions and answers.
+    await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined });
     toast('Explanation ready in Study');
   } catch (e) {
     console.error('Explanation failed', e);
-    if (store.get(taskId)) await store.update(taskId, { error: friendlyError(e), pending: undefined });
     const msg = friendlyError(e);
-    toast('Explanation failed: ' + msg, true, /Settings/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
+    // Stopped is not failed: an explanation already there stays good.
+    if (store.get(taskId)) await store.update(taskId, msg === STOPPED ? { pending: undefined } : { error: msg, pending: undefined });
+    if (msg !== STOPPED) toast('Explanation failed: ' + msg, true, /Settings/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
   } finally {
     explaining.delete(taskId);
+    stops.delete(taskId);
     liveText.delete(taskId);
     renderSidebar();
     if (state.view === 'doc') refreshDocOverlays(); // the mark's chip leaves "writing"
@@ -2442,24 +2465,37 @@ function explanationCard(t, archived) {
   el.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation || '', resolveLink);
   const thread = el.querySelector('.followups');
   const pending = asking.get(t.id);
-  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : [])]) {
+  const stored = !pending && t.data.asking;
+  const stale = !!stored && Date.now() - stored.at > EXPLAIN_STALE_MS;
+  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(stored ? [{ q: stored.q, interrupted: stale, elsewhere: !stale }] : [])]) {
     const item = document.createElement('div');
     item.className = 'followup';
     item.innerHTML = '<p class="followup-q"></p><div class="md-view"></div>';
     item.querySelector('p').textContent = f.q;
     const answer = item.querySelector('div');
     if (f.a) answer.innerHTML = renderMarkdown(f.a, resolveLink);
-    else {
+    else if (f.interrupted) {
+      answer.innerHTML = '<p class="task-error">Interrupted before the answer arrived (the page was closed or reloaded).</p><button class="btn-small" data-retry-ask>Retry</button>';
+      answer.querySelector('[data-retry-ask]').addEventListener('click', () => askFollowUp(t.id, f.q));
+    } else if (f.elsewhere) {
+      answer.innerHTML = '<p class="muted">Being answered in another tab or on another device...</p>';
+    } else {
       answer.dataset.live = t.id + ':f';
       answer.innerHTML = liveText.has(t.id + ':f')
         ? renderMarkdown(liveText.get(t.id + ':f'), resolveLink)
         : `<p class="muted" data-wait="${Date.now()}">Waiting for the model...</p>`;
+      const stopBtn = document.createElement('button');
+      stopBtn.className = 'btn-small';
+      stopBtn.dataset.stop = '';
+      stopBtn.textContent = 'Stop';
+      stopBtn.addEventListener('click', () => stopRequest(t.id + ':f'));
+      item.appendChild(stopBtn);
     }
     thread.appendChild(item);
   }
   const askForm = el.querySelector('.followup-form');
   askForm.q.value = unsentAsk.get(t.id) || '';
-  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || explainState(t) === 'writing';
+  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || !!stored || explainState(t) === 'writing';
   askForm.addEventListener('submit', e => {
     e.preventDefault();
     const q = askForm.q.value.trim();
@@ -2475,6 +2511,7 @@ function explanationCard(t, archived) {
     const again = el.querySelector('[data-act="again"]');
     again.disabled = true;
     again.textContent = 'Writing a new one...';
+    if (stops.has(t.id)) again.insertAdjacentHTML('afterend', '<button class="btn btn-secondary" data-act="stop">Stop</button>');
     el.classList.add('is-writing');
     const body = el.querySelector('.explain-body');
     body.dataset.live = t.id;
@@ -2505,6 +2542,8 @@ function explanationCard(t, archived) {
       } else if (act === 'card') {
         if (!a) throw new Error('The marked passage was deleted');
         await cardDialog({ anno: a, saved: true }, a.data.type === 'region');
+      } else if (act === 'stop') {
+        stopRequest(t.id);
       } else if (act === 'again') {
         toast('Writing a new explanation...');
         generateExplanation(t.id);
@@ -2536,6 +2575,7 @@ function taskRow(t) {
     <span class="task-text md-inline"></span>
     ${sourceLink(t)}
     ${gen ? `<button class="btn-small" data-gen ${gen === 'writing' ? 'disabled' : ''}>${genLabel}</button>` : ''}
+    ${gen === 'writing' && stops.has(t.id) ? '<button class="btn-small" data-stop>Stop</button>' : ''}
     ${quote ? '<blockquote class="task-quote md-inline"></blockquote>' : ''}
     ${gen === 'writing' ? `<div class="md-view live-explain" data-live="${t.id}"><p class="muted" data-wait="${t.data.pending || Date.now()}">Waiting for the model...</p></div>` : ''}
     ${t.data.error || gen === 'interrupted' ? '<span class="task-error"></span>' : ''}`;
@@ -2553,6 +2593,7 @@ function taskRow(t) {
     err.after(b);
   }
   el.querySelector('input').addEventListener('change', () => store.update(t.id, { status: 'done' }).catch(e => reportError('Update failed', e)));
+  el.querySelector('[data-stop]')?.addEventListener('click', () => stopRequest(t.id));
   const genBtn = el.querySelector('[data-gen]');
   if (genBtn) genBtn.addEventListener('click', () => {
     genBtn.disabled = true;

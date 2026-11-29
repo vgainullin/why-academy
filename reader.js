@@ -1016,7 +1016,7 @@ function explainChip(anno, linked) {
 
 function refreshDocOverlays() {
   if (!state.pdf) return;
-  const openAnno = state.thread && store.get(state.thread)?.data.annoId;
+  const openAnno = threadAnno()?.id;
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
@@ -1037,6 +1037,9 @@ function refreshDocOverlays() {
     ].filter(Boolean).join('\n');
     return { ...a, marker, markerTitle, chip, open: a.id === openAnno };
   });
+  // A draft's mark is saved only on send; it is drawn meanwhile so the passage stays shown.
+  const draft = state.thread?.draft;
+  if (draft && !draft.saved && draft.anno.data.docId === state.docId) annos.push({ ...draft.anno, open: true });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
   for (const ink of store.forDoc(state.docId, 'ink')) state.pdf.setInk(ink.data.page, ink.data.strokes);
@@ -1598,6 +1601,7 @@ function threadAnno() {
 
 // A tap on a mark's chip opens its thread; on the mark itself, its actions.
 function tapMark(a, x, y) {
+  if (!store.get(a.id)) return; // a draft's unsaved mark
   const thread = document.elementFromPoint(x, y)?.closest('[data-anno-chip]') && threadFor(a.id);
   if (!thread) return showActions({ kind: 'anno', anno: store.get(a.id), anchor: { left: x, top: y, bottom: y, width: 0 } });
   hideActions();
@@ -1664,6 +1668,8 @@ function renderThread() {
     form.q.value = (t && unsentAsk.get(t.id)) || '';
   } else {
     const top = pane.scrollTop;
+    // Moved by hand since the sheet last set it, even if its scroll event has not fired yet.
+    if (Math.abs(top - threadTop) > 2) threadFollow = false;
     for (const sel of ['.explain-head', '.explain-body', '.followups', '.explain-foot']) old.querySelector(sel).replaceWith(card.querySelector(sel));
     old.querySelector('.thread-error')?.remove();
     const err = card.querySelector('.thread-error');
@@ -1739,6 +1745,10 @@ function askCard(a) {
 function keepInThreadView(el) {
   const pane = $('#doc-thread');
   if (!el || !pane.contains(el)) return;
+  if (Math.abs(pane.scrollTop - threadTop) > 2) {
+    threadFollow = false;
+    return;
+  }
   const floor = pane.querySelector('.thread-composer').getBoundingClientRect().top;
   const below = el.getBoundingClientRect().bottom - Math.min(floor, pane.getBoundingClientRect().bottom);
   if (below > 0) setThreadTop(pane.scrollTop + below + 8);

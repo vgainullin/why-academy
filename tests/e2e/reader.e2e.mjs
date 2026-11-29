@@ -185,13 +185,18 @@ try {
   await clickAction(page, 'Explain');
   // Explain opens the sheet as a draft, its composer focused, with no dialog; closing it empty leaves no mark.
   await page.waitForSelector('#doc-thread:not(.hidden) .thread-composer');
+  await wait(700); // the page re-fits and shows the passage
   const draft = await page.evaluate(() => ({
     focused: document.activeElement === document.querySelector('#doc-thread .thread-composer input'),
     quote: document.querySelector('#doc-thread .dialog-context')?.textContent || '',
     dialog: document.querySelector('#dialog').open,
+    shown: [...document.querySelectorAll('.anno-mark.anno-open')].some(m => {
+      const r = m.getBoundingClientRect(), pane = document.querySelector('#pdf-scroll').getBoundingClientRect();
+      return r.width > 0 && r.bottom > pane.top && r.top < pane.bottom;
+    }),
   }));
   check('Explain opens the sheet as a draft with the passage and the composer focused, no dialog',
-    draft.focused && /gradients vanish/.test(draft.quote) && !draft.dialog, JSON.stringify(draft));
+    draft.focused && /gradients vanish/.test(draft.quote) && !draft.dialog && draft.shown, JSON.stringify(draft));
   await page.click('#doc-thread .thread-close');
   await wait(300);
   check('closing an empty draft leaves nothing behind', (await page.locator('.anno-mark').count()) === marksBefore && explainCalls === 0);
@@ -234,6 +239,19 @@ try {
   await page.fill('#page-input', '2');
   await page.dispatchEvent('#page-input', 'change');
   await wait(600);
+  // A region's draft keeps the region outlined on the page while the question is typed.
+  await page.evaluate(() => __wa.dragOnPage(2, 0.12, 0.3, 0.9, 0.36));
+  await page.waitForSelector('#action-bar:not(.hidden)');
+  await clickAction(page, 'Explain');
+  await page.waitForSelector('#doc-thread:not(.hidden) .thread-composer');
+  await wait(700); // the page re-fits and shows the passage
+  const regionDraft = await page.evaluate(() => [...document.querySelectorAll('.anno-mark.anno-region.anno-open')].some(m => {
+    const r = m.getBoundingClientRect(), pane = document.querySelector('#pdf-scroll').getBoundingClientRect();
+    return r.width > 0 && r.bottom > pane.top && r.top < pane.bottom;
+  }));
+  check('a region draft shows the region outlined on the page', regionDraft);
+  await page.click('#doc-thread .thread-close');
+  await page.waitForSelector('#doc-thread.hidden', { state: 'attached' });
   await page.evaluate(() => __wa.dragOnPage(2, 0.12, 0.3, 0.9, 0.36));
   await page.waitForSelector('#action-bar:not(.hidden)');
   await clickAction(page, 'Equation card');
@@ -487,6 +505,7 @@ try {
   await other.waitForSelector('.explain-card .followup [data-retry-ask]', { timeout: 10000 }).catch(() => {});
   check('a stale follow-up shows as interrupted in another tab, with Retry', (await other.locator('.explain-card .followup [data-retry-ask]').count()) === 1);
   await other.close();
+  await page.bringToFront(); // focus and keyboard go back to the reader's tab
   await page.click('#doc-thread .followup [data-retry-ask]');
   await page.waitForFunction(() => /Answered after the reload/.test(document.querySelector('#doc-thread .followups')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
   check('Retry answers the interrupted follow-up', /Answered after the reload/.test(await page.locator('#doc-thread .followups').textContent()));
@@ -796,10 +815,13 @@ try {
     && (await page.locator('.pdf-page[data-page="3"] .textLayer span.find-hit').count()) > 0, `${findHits} hit(s), page ${await page.inputValue('#page-input')}`);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+f');
-  await wait(300);
+  // The shortcut focuses and selects the box on a timer; typing before that loses the first letter.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('find-box'), null, { timeout: 5000 }).catch(() => {});
+  await wait(100);
   await page.keyboard.type('variance');
-  await page.waitForFunction(() => /variance/i.test(document.querySelector('#panel .find-results mark')?.textContent || ''));
-  check('Cmd+F selects the previous query so typing replaces it', (await page.inputValue('#panel .find-box')) === 'variance', await page.inputValue('#panel .find-box'));
+  await page.waitForFunction(() => /variance/i.test(document.querySelector('#panel .find-results mark')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+  check('Cmd+F selects the previous query so typing replaces it', (await page.inputValue('#panel .find-box')) === 'variance',
+    await page.evaluate(() => JSON.stringify({ box: document.querySelector('#panel .find-box')?.value, active: document.activeElement?.className || document.activeElement?.tagName, panel: !document.querySelector('#panel').classList.contains('hidden'), thread: !document.querySelector('#doc-thread').classList.contains('hidden') })));
   const snip = await page.locator('#panel .find-snippet').first().textContent();
   check('find snippets keep the spaces around the match', /\s(the )?variance\s/.test(snip), JSON.stringify(snip));
   await page.click('#panel .panel-close').catch(() => {});

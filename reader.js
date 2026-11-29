@@ -997,7 +997,7 @@ function itemsByAnno() {
 
 // The state of a mark's explanation, drawn as a chip at the end of the mark.
 function explainChip(anno, linked) {
-  const t = linked.filter(it => it.kind === 'task').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const t = linked.filter(it => it.kind === 'task' && it.data.type === 'explain').sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (!t) return null;
   const gen = explainState(t);
   if (gen === 'writing') return { state: 'writing', text: '…', title: 'Explanation being written' };
@@ -1013,12 +1013,14 @@ function refreshDocOverlays() {
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
-    const labels = linked.map(it => (it.kind === 'card' ? 'Card' : 'Explain'));
+    const chip = explainChip(a, linked);
+    // The chip shows the explanation; the margin marker keeps cards and comments.
+    const labels = linked.filter(it => !chip || it.kind === 'card').map(it => (it.kind === 'card' ? 'Card' : 'Explain'));
     const details = linked.map(it => (it.kind === 'card'
       ? 'Card: ' + snippet(it.data.front, 60)
       : 'Explain: ' + snippet(it.data.text.replace(/^Explain:\s*/, ''), 60)));
     let marker = labels.map(l => l[0]).join('');
-    if (a.data.status === 'unclear') marker = '?' + marker;
+    if (a.data.status === 'unclear' && !chip) marker = '?' + marker;
     // Regions have no text to tap: a small tag shows they are marks.
     if (!marker && a.data.type === 'region') marker = 'Eq';
     const markerTitle = [
@@ -1026,7 +1028,7 @@ function refreshDocOverlays() {
       ...details,
       a.data.comment ? 'Comment: ' + a.data.comment : '',
     ].filter(Boolean).join('\n');
-    return { ...a, marker, markerTitle, chip: explainChip(a, linked) };
+    return { ...a, marker, markerTitle, chip };
   });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));

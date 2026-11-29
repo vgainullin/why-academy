@@ -355,8 +355,6 @@ body[data-tool="region"] .pdf-page .textLayer span { cursor: crosshair; }
   cursor: pointer;
   touch-action: manipulation;
 }
-/* A bigger touch target than the 18 px chip. */
-.anno-chip::before { content: ''; position: absolute; inset: -10px; }
 .anno-chip-writing { background: #64748b; }
 .anno-chip-failed { background: #b91c1c; }
 .anno-chip-unclear { background: #d97706; }

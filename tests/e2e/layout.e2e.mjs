@@ -222,9 +222,7 @@ for (const [device, opts] of Object.entries(DEVICES)) {
         const opened = await page.waitForSelector('#action-bar:not(.hidden)', { timeout: 3000 }).then(() => true, () => false);
         check(`${tag} paper: a tap on the chip opens the mark`, opened);
         await page.keyboard.press('Escape');
-        // Let the mark's actions (and a zipped page on touch) close before the next selection.
         await page.waitForSelector('#action-bar.hidden', { state: 'attached' });
-        await page.waitForTimeout(600);
       }
 
       await select('An attention layer maps');

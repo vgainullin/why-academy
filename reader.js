@@ -27,7 +27,7 @@ import { TouchSelect, textParts } from './lib/vault/touch-select.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
-import { explainPassage, answerFollowUp, equationToLatex, draftCard } from './lib/vault/ai.js';
+import { explainPassage, answerFollowUp, equationToLatex, draftCard, friendlyError } from './lib/vault/ai.js';
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
@@ -1646,20 +1646,6 @@ function explainState(task) {
   return 'idle';
 }
 
-// What a student can act on, instead of "Failed to fetch".
-function friendlyError(e) {
-  const msg = e && e.message ? e.message : String(e);
-  // fetch() rejects with a TypeError whose message names the network
-  // failure; other TypeErrors are bugs and keep their message.
-  if (e instanceof TypeError && /failed to fetch|networkerror|network connection|load failed/i.test(msg)) {
-    return "Couldn't reach the AI service. Check your connection, then Retry.";
-  }
-  if (/HTTP 401|HTTP 403/.test(msg)) return 'The AI service rejected the API key. Check it in Settings.';
-  if (/HTTP 429/.test(msg)) return 'The AI service is rate limiting requests. Wait a minute, then Retry.';
-  if (/HTTP 5\d\d/.test(msg)) return 'The AI service had an error. Retry in a moment.';
-  return msg;
-}
-
 // What the model needs from the paper about a mark: the text around it, and
 // the picture of a region.
 function paperMaterial(anno) {
@@ -1745,7 +1731,7 @@ async function generateExplanation(taskId) {
     console.error('Explanation failed', e);
     if (store.get(taskId)) await store.update(taskId, { error: friendlyError(e), pending: undefined });
     const msg = friendlyError(e);
-    toast('Explanation failed: ' + msg, true, /API key/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
+    toast('Explanation failed: ' + msg, true, /Settings/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
   } finally {
     explaining.delete(taskId);
     liveText.delete(taskId);
@@ -2555,7 +2541,7 @@ function taskRow(t) {
   if (liveText.has(t.id)) el.querySelector('[data-live]').innerHTML = renderMarkdown(liveText.get(t.id), resolveLink);
   const err = el.querySelector('.task-error');
   if (err) err.textContent = t.data.error || 'Interrupted before it finished (the page was closed or reloaded).';
-  if (err && /API key/.test(t.data.error || '')) {
+  if (err && /Settings/.test(t.data.error || '')) {
     const b = document.createElement('button');
     b.className = 'btn-small';
     b.textContent = 'Settings';

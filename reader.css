@@ -1088,3 +1088,13 @@ a.wl-trashed { text-decoration: line-through; }
 [data-theme="dark"] .btn-secondary:hover { background: #3f4650; }
 [data-theme="dark"] .settings-section-label, [data-theme="dark"] .settings-hint { color: var(--muted); }
 #theme-btn[aria-pressed="true"]::after { content: ' \2713'; white-space: pre; }
+
+/* Explanation thread, in the notebook's slot beside or under the PDF. */
+.doc-thread { padding: 0 12px 40px; }
+.thread-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 8px 0; background: var(--block-bg); border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.thread-head { flex: 1; min-width: 0; min-height: 44px; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; padding: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-page { font-weight: 600; }
+.thread-quote { color: var(--muted); }
+.doc-thread .explain-card { border: none; padding: 0; background: none; }
+.thread-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.anno-mark.anno-open { outline: 2px solid var(--accent); outline-offset: 1px; }

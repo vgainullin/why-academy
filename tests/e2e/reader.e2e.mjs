@@ -34,6 +34,8 @@ let streamed = 0;
 let failExplain = true;
 let hangExplain = false;
 let lastExplain = '';
+let hangAsk = false;
+let explainCalls = 0;
 await ctx.route('https://openrouter.ai/**', async route => {
   const body = JSON.parse(route.request().postData());
   const last = body.messages[body.messages.length - 1].content;
@@ -41,7 +43,10 @@ await ctx.route('https://openrouter.ai/**', async route => {
   if (text.startsWith('The image contains handwritten mathematics')) {
     return route.fulfill({ status: 401, json: { error: { message: 'No auth credentials found' } } });
   }
-  if (text.includes('not yet understood')) lastExplain = text;
+  if (text.includes('not yet understood')) {
+    lastExplain = text;
+    explainCalls++;
+  }
   if (text.includes('not yet understood') && hangExplain) {
     await new Promise(r => setTimeout(r, 4000));
     return route.abort().catch(() => {});
@@ -55,7 +60,12 @@ await ctx.route('https://openrouter.ai/**', async route => {
     await new Promise(r => setTimeout(r, 4000));
     return route.abort().catch(() => {});
   }
-  let reply = 'UNEXPECTED';
+  if (text === 'Reload mid-answer' && hangAsk) {
+    // Stays unanswered while the page reloads (the reload can also beat the request here).
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
+  }
+  let reply = text === 'Reload mid-answer' ? 'Answered after the reload.' : 'UNEXPECTED';
   if (text.startsWith('Transcribe the mathematics')) reply = 'Var( q .k / \\text{sqrt}(d\\_k) ) = d\\_k / d\\_k = 1';
   else if (text.includes('FRONT:') && slowDraft) {
     await new Promise(r => setTimeout(r, 2500));
@@ -364,6 +374,38 @@ try {
     explains.some(t => t.explanation && !t.error && !t.pending) && /In plain terms/.test(body)
       && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(toastText),
     JSON.stringify({ explains, body: body.slice(0, 60), toast: toastText }));
+  hangAsk = true;
+  await page.fill('.explain-card .followup-form input', 'Reload mid-answer');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.waitForFunction(() => __wa.serverItems('task').then(ts => ts.some(t => t.data.asking && t.data.asking.q === 'Reload mid-answer')), null, { timeout: 5000 }).catch(() => {});
+  await page.reload();
+  hangAsk = false;
+  await page.waitForSelector('.explain-card .followups');
+  // Fresh: another tab or device may still be answering it, so no Retry yet.
+  check('a follow-up asked moments ago shows as in progress after a reload, not interrupted',
+    /Reload mid-answer/.test(await page.locator('.explain-card .followups').textContent()) && !(await page.locator('.explain-card .followup [data-retry-ask]').count()));
+  // Four minutes on, it is interrupted (EXPLAIN_STALE_MS is three).
+  await page.evaluate(() => {
+    const real = Date.now;
+    window.__realNow = real;
+    Date.now = () => real() + 4 * 60 * 1000;
+    location.hash = '#';
+    location.hash = '#study';
+  });
+  await page.waitForSelector('.explain-card .followup [data-retry-ask]', { timeout: 10000 }).catch(() => {});
+  check('a stale follow-up shows as interrupted, with Retry',
+    /Reload mid-answer/.test(await page.locator('.explain-card .followups').textContent()) && (await page.locator('.explain-card .followup [data-retry-ask]').count()) === 1);
+  await page.click('.explain-card .followup [data-retry-ask]');
+  await page.waitForFunction(() => /Answered after the reload/.test(document.querySelector('.explain-card .followups')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  check('Retry answers the interrupted follow-up', /Answered after the reload/.test(await page.locator('.explain-card .followups').textContent()));
+  await page.evaluate(() => { Date.now = window.__realNow; });
+  // Wait for the regenerated explanation itself, not just for no card writing.
+  const explainsBefore = explainCalls;
+  await page.click('.explain-card [data-act="again"]');
+  for (let i = 0; i < 150 && explainCalls === explainsBefore; i++) await wait(100);
+  await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 15000 }).catch(() => {});
+  await wait(500);
+  check('Explain again keeps the follow-ups', explainCalls > explainsBefore && /Why does it saturate\?/.test(await page.locator('.explain-card .followups').textContent()), explainCalls - explainsBefore + ' new explain request(s)');
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

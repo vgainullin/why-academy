@@ -32,6 +32,7 @@ await ctx.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIter
 let slowDraft = false;
 let streamed = 0;
 let failExplain = true;
+let hangExplain = false;
 let lastExplain = '';
 let hangAsk = false;
 let explainCalls = 0;
@@ -46,9 +47,18 @@ await ctx.route('https://openrouter.ai/**', async route => {
     lastExplain = text;
     explainCalls++;
   }
+  if (text.includes('not yet understood') && hangExplain) {
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
+  }
   if (text.includes('not yet understood') && failExplain) {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
+  }
+  if (text === 'Hang please') {
+    // A stalled backend: nothing comes back until the reader presses Stop.
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
   }
   if (text === 'Reload mid-answer' && hangAsk) {
     // Stays unanswered while the page reloads (the reload can also beat the request here).
@@ -336,6 +346,34 @@ try {
   check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
   check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
   await shot('followup');
+  await page.fill('.explain-card .followup-form input', 'Hang please');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.click('.explain-card .followup [data-stop]');
+  await page.waitForFunction(() => document.querySelector('.explain-card .followup-form input')?.value === 'Hang please', null, { timeout: 3000 }).catch(() => {});
+  check('Stop ends a follow-up and leaves the question in the box',
+    (await page.inputValue('.explain-card .followup-form input')) === 'Hang please' && await page.isEnabled('.explain-card .followup-form input')
+      && !(await page.locator('.explain-card .followup [data-stop]').count()) && !/Follow-up failed/.test(await page.textContent('#toast')));
+  await page.fill('.explain-card .followup-form input', '');
+  // Stop on Explain again: the explanation already there stays good, not failed.
+  hangExplain = true;
+  await page.click('.explain-card [data-act="again"]');
+  await page.click('.explain-card [data-act="stop"]');
+  await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 5000 }).catch(() => {});
+  hangExplain = false;
+  // The server copy can lag the page; wait for the sync to carry the explanation.
+  let explains = [];
+  for (let i = 0; i < 30; i++) {
+    explains = await page.evaluate(async () => (await __wa.serverItems('task')).filter(t => !t.deleted && t.data && t.data.type === 'explain')
+      .map(t => ({ explanation: !!t.data.explanation, error: t.data.error, pending: t.data.pending })));
+    if (explains.some(t => t.explanation && !t.pending)) break;
+    await wait(500);
+  }
+  const body = await page.textContent('.explain-card .explain-body').catch(() => 'no card');
+  const toastText = await page.textContent('#toast');
+  check('Stop on Explain again keeps the explanation, with no error',
+    explains.some(t => t.explanation && !t.error && !t.pending) && /In plain terms/.test(body)
+      && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(toastText),
+    JSON.stringify({ explains, body: body.slice(0, 60), toast: toastText }));
   hangAsk = true;
   await page.fill('.explain-card .followup-form input', 'Reload mid-answer');
   await page.press('.explain-card .followup-form input', 'Enter');

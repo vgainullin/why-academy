@@ -995,17 +995,32 @@ function itemsByAnno() {
   return map;
 }
 
+// The state of a mark's explanation, drawn as a chip at the end of the mark.
+function explainChip(anno, linked) {
+  const t = linked.filter(it => it.kind === 'task' && it.data.type === 'explain').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (!t) return null;
+  const gen = explainState(t);
+  if (gen === 'writing') return { state: 'writing', text: '…', title: 'Explanation being written' };
+  if (gen === 'failed' || gen === 'interrupted') return { state: 'failed', text: '!', title: 'Explanation failed: ' + (t.data.error || 'interrupted') };
+  if (!t.data.explanation) return null;
+  if (anno.data.status === 'understood' || t.data.status === 'done') return { state: 'understood', text: '✓', title: 'Explained, understood' };
+  const turns = 1 + (t.data.followups || []).length;
+  return { state: 'unclear', text: turns > 1 ? '?' + turns : '?', title: `Explained, not clear yet (${turns} ${turns > 1 ? 'answers' : 'answer'})` };
+}
+
 function refreshDocOverlays() {
   if (!state.pdf) return;
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
-    const labels = linked.map(it => (it.kind === 'card' ? 'Card' : 'Explain'));
+    const chip = explainChip(a, linked);
+    // The chip shows the explanation; the margin marker keeps cards and comments.
+    const labels = linked.filter(it => !chip || it.kind === 'card').map(it => (it.kind === 'card' ? 'Card' : 'Explain'));
     const details = linked.map(it => (it.kind === 'card'
       ? 'Card: ' + snippet(it.data.front, 60)
       : 'Explain: ' + snippet(it.data.text.replace(/^Explain:\s*/, ''), 60)));
     let marker = labels.map(l => l[0]).join('');
-    if (a.data.status === 'unclear') marker = '?' + marker;
+    if (a.data.status === 'unclear' && !chip) marker = '?' + marker;
     // Regions have no text to tap: a small tag shows they are marks.
     if (!marker && a.data.type === 'region') marker = 'Eq';
     const markerTitle = [
@@ -1013,7 +1028,7 @@ function refreshDocOverlays() {
       ...details,
       a.data.comment ? 'Comment: ' + a.data.comment : '',
     ].filter(Boolean).join('\n');
-    return { ...a, marker, markerTitle };
+    return { ...a, marker, markerTitle, chip };
   });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
@@ -1754,6 +1769,7 @@ async function generateExplanation(taskId) {
     stops.delete(taskId);
     liveText.delete(taskId);
     renderSidebar();
+    if (state.view === 'doc') refreshDocOverlays(); // the mark's chip leaves "writing"
     if (state.view === 'study' && !state.review) renderStudy();
   }
 }

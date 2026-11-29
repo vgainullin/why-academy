@@ -335,6 +335,30 @@ body[data-tool="region"] .pdf-page .textLayer span { cursor: crosshair; }
   text-align: center;
   font-weight: 600;
 }
+/* Explanation state at the end of a mark; tappable (annoAt finds it). */
+.anno-chip {
+  position: absolute;
+  z-index: 4;
+  pointer-events: auto;
+  transform: translateY(-50%);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  margin-left: 2px;
+  border-radius: 9px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  color: white;
+  background: var(--accent);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.anno-chip-writing { background: #64748b; }
+.anno-chip-failed { background: #b91c1c; }
+.anno-chip-unclear { background: #d97706; }
+.anno-chip-understood { background: #16a34a; }
 .anno-mark.flash, .anno-marker.flash { animation: flash 1.2s ease-out; }
 @keyframes flash {
   0%, 40% { box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.7); opacity: 0.9; }

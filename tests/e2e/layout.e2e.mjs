@@ -207,6 +207,23 @@ for (const [device, opts] of Object.entries(DEVICES)) {
         await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
       }
       await page.waitForTimeout(400);
+      // The explained mark carries its state chip inside the page, on top, and a tap opens the mark.
+      const chip = await page.evaluate(() => {
+        const c = document.querySelector('.anno-chip');
+        if (!c) return null;
+        c.scrollIntoView({ block: 'center' });
+        const r = c.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { cls: c.className, left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth, onTop: !!hit && c.contains(hit), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      check(`${tag} paper: the explained mark shows its chip on screen`, !!chip && chip.left >= 0 && chip.right <= chip.vw && chip.onTop, JSON.stringify(chip));
+      if (chip) {
+        await (fingers ? page.touchscreen.tap(chip.x, chip.y) : page.mouse.click(chip.x, chip.y));
+        const opened = await page.waitForSelector('#action-bar:not(.hidden)', { timeout: 3000 }).then(() => true, () => false);
+        check(`${tag} paper: a tap on the chip opens the mark`, opened);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#action-bar.hidden', { state: 'attached' });
+      }
 
       await select('An attention layer maps');
       await page.waitForSelector('#action-bar:not(.hidden)');

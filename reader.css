@@ -578,8 +578,6 @@ a.wl-missing { color: var(--muted); border-bottom-style: dashed; }
 .explain-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .followup { margin-top: 12px; padding-left: 12px; border-left: 3px solid var(--accent); }
 .followup-q { font-weight: 600; margin-bottom: 4px; }
-.followup-form { display: flex; gap: 8px; margin-top: 12px; }
-.followup-form input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
 .source { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .task-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--block-bg); }
 .task-row input { width: 18px; height: 18px; }
@@ -1090,7 +1088,13 @@ a.wl-trashed { text-decoration: line-through; }
 #theme-btn[aria-pressed="true"]::after { content: ' \2713'; white-space: pre; }
 
 /* Explanation thread, in the notebook's slot beside or under the PDF. */
-.doc-thread { padding: 0 12px 40px; }
+.doc-thread { padding: 0 12px; }
+/* The composer sits at the bottom of the sheet, also under a short thread. */
+.doc-thread:not(.hidden) { display: flex; flex-direction: column; }
+.thread-slot { flex: 1 0 auto; padding-bottom: 12px; }
+.thread-composer { position: sticky; bottom: 0; display: flex; gap: 8px; padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--block-bg); border-top: 1px solid var(--border); }
+/* 16px: iOS zooms the page into a smaller field on focus. */
+.thread-composer input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-size: max(16px, 1em); }
 .thread-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 8px 0; background: var(--block-bg); border-bottom: 1px solid var(--border); margin-bottom: 10px; }
 .thread-head { flex: 1; min-width: 0; min-height: 44px; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; padding: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-page { font-weight: 600; }

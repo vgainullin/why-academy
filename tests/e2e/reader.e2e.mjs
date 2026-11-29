@@ -62,7 +62,7 @@ await ctx.route('https://openrouter.ai/**', async route => {
   }
   if (text === 'Reload mid-answer' && hangAsk) {
     // Stays unanswered while the page reloads (the reload can also beat the request here).
-    await new Promise(r => setTimeout(r, 4000));
+    await new Promise(r => setTimeout(r, 9000));
     return route.abort().catch(() => {});
   }
   let reply = text === 'Reload mid-answer' ? 'Answered after the reload.' : 'UNEXPECTED';
@@ -76,6 +76,11 @@ await ctx.route('https://openrouter.ai/**', async route => {
     // A follow-up carries the marked part, the explanation, then the question.
     const roles = body.messages.map(m => m.role).join(' ');
     reply = roles === 'system user assistant user' && body.messages[2].content.includes('In plain terms') ? 'Large logits flatten the gradient.' : 'BAD THREAD ' + roles;
+  }
+  if (text === 'Slow answer') {
+    // Long enough to scroll a short sheet, and late enough to scroll it meanwhile.
+    await new Promise(r => setTimeout(r, 1500));
+    reply = 'Slow answer arrived.\n\n' + 'And a little more of it.\n\n'.repeat(6);
   }
   if (body.stream) {
     // Server-sent events, in pieces, like OpenRouter.
@@ -176,10 +181,26 @@ try {
   check('kit selects across text runs', sel.includes('gradients vanish'), JSON.stringify(sel));
   await page.waitForSelector('#action-bar:not(.hidden)');
   const menu = (await page.locator('#action-bar .action-btn').allTextContents()).join('|');
+  const marksBefore = await page.locator('.anno-mark').count();
   await clickAction(page, 'Explain');
-  // Explain asks what to explain first; the request carries the question, the passage and where it is, not the whole paper.
-  await page.fill('dialog textarea', 'Why do gradients vanish here?');
-  await page.click('dialog button[value="ok"]');
+  // Explain opens the sheet as a draft, its composer focused, with no dialog; closing it empty leaves no mark.
+  await page.waitForSelector('#doc-thread:not(.hidden) .thread-composer');
+  const draft = await page.evaluate(() => ({
+    focused: document.activeElement === document.querySelector('#doc-thread .thread-composer input'),
+    quote: document.querySelector('#doc-thread .dialog-context')?.textContent || '',
+    dialog: document.querySelector('#dialog').open,
+  }));
+  check('Explain opens the sheet as a draft with the passage and the composer focused, no dialog',
+    draft.focused && /gradients vanish/.test(draft.quote) && !draft.dialog, JSON.stringify(draft));
+  await page.click('#doc-thread .thread-close');
+  await wait(300);
+  check('closing an empty draft leaves nothing behind', (await page.locator('.anno-mark').count()) === marksBefore && explainCalls === 0);
+  await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
+  await page.waitForSelector('#action-bar:not(.hidden)');
+  await clickAction(page, 'Explain');
+  // The request carries the question, the passage and where it is, not the whole paper.
+  await page.fill('#doc-thread .thread-composer input', 'Why do gradients vanish here?');
+  await page.press('#doc-thread .thread-composer input', 'Enter');
   // The open sheet shows the failure itself, so no toast repeats it.
   await page.waitForSelector('#doc-thread:not(.hidden) .thread-error [data-retry]', { timeout: 15000 }).catch(() => {});
   check('a failed explanation shows Retry in the thread sheet, with no toast',
@@ -197,6 +218,16 @@ try {
   await page.click('#panel .panel-close');
   const chipTitle = await page.getAttribute('.anno-chip', 'title').catch(() => '');
   check('a failed explanation shows a failed chip on its mark', (await page.locator('.anno-chip-failed').count()) === 1, chipTitle);
+  // One thread per mark: the mark's menu opens its thread, with no second Explain.
+  const markPt = await page.evaluate(() => {
+    const r = document.querySelector('.anno-mark').getBoundingClientRect();
+    return { x: r.left + Math.min(12, r.width / 4), y: r.top + r.height / 2 };
+  });
+  await page.mouse.click(markPt.x, markPt.y);
+  await page.waitForSelector('#action-bar:not(.hidden)', { timeout: 3000 }).catch(() => {});
+  const markMenu = (await page.locator('#action-bar .action-btn').allTextContents()).join('|');
+  check('a mark with a thread offers Explanation, not a second Explain', markMenu.split('|').includes('Explanation') && !markMenu.split('|').includes('Explain'), markMenu);
+  await page.keyboard.press('Escape');
 
   // equation LaTeX tidy
   await page.click('.tool[data-tool="region"]');
@@ -345,21 +376,7 @@ try {
   await page.click('.task-row [data-gen]');
   await page.waitForSelector('.explain-card', { timeout: 15000 });
   check('explain retried from Study without leaving it', (await page.evaluate(() => location.hash)) === '#study');
-  await page.fill('.explain-card .followup-form input', 'Why does it saturate?');
-  await page.press('.explain-card .followup-form input', 'Enter');
-  await page.waitForFunction(() => /flatten the gradient/.test(document.querySelector('.explain-card .followup')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
-  const thread = await page.locator('.explain-card .followups').textContent();
-  check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
-  check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
-  await shot('followup');
-  await page.fill('.explain-card .followup-form input', 'Hang please');
-  await page.press('.explain-card .followup-form input', 'Enter');
-  await page.click('.explain-card .followup [data-stop]');
-  await page.waitForFunction(() => document.querySelector('.explain-card .followup-form input')?.value === 'Hang please', null, { timeout: 3000 }).catch(() => {});
-  check('Stop ends a follow-up and leaves the question in the box',
-    (await page.inputValue('.explain-card .followup-form input')) === 'Hang please' && await page.isEnabled('.explain-card .followup-form input')
-      && !(await page.locator('.explain-card .followup [data-stop]').count()) && !/Follow-up failed/.test(await page.textContent('#toast')));
-  await page.fill('.explain-card .followup-form input', '');
+  check('Study has no follow-up box; questions are asked in the reader', (await page.locator('.explain-card input').count()) === 0);
   // Stop on Explain again: the explanation already there stays good, not failed.
   hangExplain = true;
   await page.click('.explain-card [data-act="again"]');
@@ -380,38 +397,6 @@ try {
     explains.some(t => t.explanation && !t.error && !t.pending) && /In plain terms/.test(body)
       && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(toastText),
     JSON.stringify({ explains, body: body.slice(0, 60), toast: toastText }));
-  hangAsk = true;
-  await page.fill('.explain-card .followup-form input', 'Reload mid-answer');
-  await page.press('.explain-card .followup-form input', 'Enter');
-  await page.waitForFunction(() => __wa.serverItems('task').then(ts => ts.some(t => t.data.asking && t.data.asking.q === 'Reload mid-answer')), null, { timeout: 5000 }).catch(() => {});
-  await page.reload();
-  hangAsk = false;
-  await page.waitForSelector('.explain-card .followups');
-  // Fresh: another tab or device may still be answering it, so no Retry yet.
-  check('a follow-up asked moments ago shows as in progress after a reload, not interrupted',
-    /Reload mid-answer/.test(await page.locator('.explain-card .followups').textContent()) && !(await page.locator('.explain-card .followup [data-retry-ask]').count()));
-  // Four minutes on, it is interrupted (EXPLAIN_STALE_MS is three).
-  await page.evaluate(() => {
-    const real = Date.now;
-    window.__realNow = real;
-    Date.now = () => real() + 4 * 60 * 1000;
-    location.hash = '#';
-    location.hash = '#study';
-  });
-  await page.waitForSelector('.explain-card .followup [data-retry-ask]', { timeout: 10000 }).catch(() => {});
-  check('a stale follow-up shows as interrupted, with Retry',
-    /Reload mid-answer/.test(await page.locator('.explain-card .followups').textContent()) && (await page.locator('.explain-card .followup [data-retry-ask]').count()) === 1);
-  await page.click('.explain-card .followup [data-retry-ask]');
-  await page.waitForFunction(() => /Answered after the reload/.test(document.querySelector('.explain-card .followups')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
-  check('Retry answers the interrupted follow-up', /Answered after the reload/.test(await page.locator('.explain-card .followups').textContent()));
-  await page.evaluate(() => { Date.now = window.__realNow; });
-  // Wait for the regenerated explanation itself, not just for no card writing.
-  const explainsBefore = explainCalls;
-  await page.click('.explain-card [data-act="again"]');
-  for (let i = 0; i < 150 && explainCalls === explainsBefore; i++) await wait(100);
-  await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 15000 }).catch(() => {});
-  await wait(500);
-  check('Explain again keeps the follow-ups', explainCalls > explainsBefore && /Why does it saturate\?/.test(await page.locator('.explain-card .followups').textContent()), explainCalls - explainsBefore + ' new explain request(s)');
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');
@@ -420,18 +405,105 @@ try {
 
   // The thread in the reader: the answer and every follow-up, with the passage beside it.
   await page.click('.explain-card a.source');
-  await page.waitForSelector('.anno-chip');
-  await wait(800);
-  await page.click('.tool[data-tool="select"]');
-  await page.click('.anno-chip');
-  await page.waitForSelector('#doc-thread:not(.hidden) .explain-body');
+  const openSheet = async () => {
+    await page.waitForSelector('.anno-chip');
+    await wait(800);
+    await page.click('.tool[data-tool="select"]');
+    await page.click('.anno-chip');
+    await page.waitForSelector('#doc-thread:not(.hidden) .explain-body');
+  };
+  await openSheet();
+  // Follow-ups are asked in the sheet's composer.
+  const askBox = '#doc-thread .thread-composer input';
+  await page.fill(askBox, 'Why does it saturate?');
+  await page.press(askBox, 'Enter');
+  await page.waitForFunction(() => /flatten the gradient/.test(document.querySelector('#doc-thread .followup')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  const thread = await page.locator('#doc-thread .followups').textContent();
+  check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
+  check('follow-up box is empty and usable again', (await page.inputValue(askBox)) === '' && await page.isEnabled(askBox));
+  await shot('followup');
+  await page.fill(askBox, 'Hang please');
+  await page.press(askBox, 'Enter');
+  await page.click('#doc-thread .followup [data-stop]');
+  await page.waitForFunction(sel => document.querySelector(sel)?.value === 'Hang please', askBox, { timeout: 3000 }).catch(() => {});
+  check('Stop ends a follow-up and leaves the question in the box',
+    (await page.inputValue(askBox)) === 'Hang please' && await page.isEnabled(askBox)
+      && !(await page.locator('#doc-thread .followup [data-stop]').count()) && !/Follow-up failed/.test(await page.textContent('#toast')));
+  await page.fill(askBox, '');
+
+  // A sent question's answer is kept in view while it comes in; scrolling the sheet stops that.
+  await page.evaluate(() => document.querySelector('.doc-split').style.setProperty('--nb-size-v', '0.25'));
+  await wait(300);
+  const slowAnswers = () => page.evaluate(() => [...document.querySelectorAll('#doc-thread .followup')].filter(f => /Slow answer arrived/.test(f.textContent)).length);
+  await page.evaluate(() => { document.querySelector('#doc-thread').scrollTop = 0; });
+  await page.fill(askBox, 'Slow answer');
+  await page.press(askBox, 'Enter');
+  for (let i = 0; i < 40 && await slowAnswers() < 1; i++) await wait(200);
+  await wait(400);
+  const followed = await page.evaluate(() => {
+    const pane = document.querySelector('#doc-thread');
+    const last = [...pane.querySelectorAll('.followup')].pop().getBoundingClientRect();
+    const top = pane.querySelector('.thread-top').getBoundingClientRect().bottom;
+    const floor = pane.querySelector('.thread-composer').getBoundingClientRect().top;
+    return { scrolled: pane.scrollTop, inView: last.bottom > top && last.top < floor, last: [Math.round(last.top), Math.round(last.bottom)], top: Math.round(top), floor: Math.round(floor) };
+  });
+  check('the sheet follows a sent question to its answer', followed.scrolled > 0 && followed.inView, JSON.stringify(followed));
+  await page.evaluate(() => { document.querySelector('#doc-thread').scrollTop = 0; });
+  await wait(200);
+  await page.fill(askBox, 'Slow answer');
+  await page.press(askBox, 'Enter');
+  await wait(300);
+  // Moved by hand mid-answer, as a scrollbar drag or a key would.
+  await page.evaluate(() => { document.querySelector('#doc-thread').scrollTop = 0; });
+  for (let i = 0; i < 40 && await slowAnswers() < 2; i++) await wait(200);
+  await wait(400);
+  const stayed = await page.evaluate(() => document.querySelector('#doc-thread').scrollTop);
+  check('scrolling the sheet by hand stops it following the answer', (await slowAnswers()) === 2 && stayed < 5, 'scrollTop ' + stayed);
+
+  // A reload cuts off this tab's question: Retry straight away here; another tab sees it in progress until it is stale.
+  hangAsk = true;
+  await page.fill(askBox, 'Reload mid-answer');
+  await page.press(askBox, 'Enter');
+  const askStored = await page.waitForFunction(() => __wa.serverItems('task').then(ts => ts.some(t => t.data.asking && t.data.asking.q === 'Reload mid-answer')), null, { timeout: 8000 }).then(() => true, () => false);
+  await page.reload();
+  hangAsk = false;
+  await openSheet();
+  const afterReload = JSON.stringify({ askStored, sheet: (await page.textContent('#doc-thread .followups')).slice(-160) });
+  await page.waitForSelector('#doc-thread .followup [data-retry-ask]', { timeout: 5000 }).catch(() => {});
+  check('a follow-up cut off by a reload of its own tab shows Retry at once',
+    /Reload mid-answer/.test(await page.locator('#doc-thread .followups').textContent()) && (await page.locator('#doc-thread .followup [data-retry-ask]').count()) === 1, afterReload);
+  const other = await ctx.newPage();
+  await other.goto(B + '/reader#study');
+  await other.waitForFunction(() => /Reload mid-answer/.test(document.querySelector('#view-study')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  check('another tab shows that follow-up as in progress, not interrupted',
+    /another tab/.test(await other.textContent('#view-study')) && !(await other.locator('.explain-card .followup [data-retry-ask]').count()));
+  // Four minutes on, it is interrupted there too (EXPLAIN_STALE_MS is three).
+  await other.evaluate(() => {
+    const real = Date.now;
+    Date.now = () => real() + 4 * 60 * 1000;
+    location.hash = '#';
+    location.hash = '#study';
+  });
+  await other.waitForSelector('.explain-card .followup [data-retry-ask]', { timeout: 10000 }).catch(() => {});
+  check('a stale follow-up shows as interrupted in another tab, with Retry', (await other.locator('.explain-card .followup [data-retry-ask]').count()) === 1);
+  await other.close();
+  await page.click('#doc-thread .followup [data-retry-ask]');
+  await page.waitForFunction(() => /Answered after the reload/.test(document.querySelector('#doc-thread .followups')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  check('Retry answers the interrupted follow-up', /Answered after the reload/.test(await page.locator('#doc-thread .followups').textContent()));
+  // Wait for the regenerated explanation itself, not just for no card writing.
+  const explainsBefore = explainCalls;
+  await page.click('#doc-thread [data-act="again"]');
+  for (let i = 0; i < 150 && explainCalls === explainsBefore; i++) await wait(100);
+  await page.waitForSelector('#doc-thread .explain-card:not(.is-writing)', { timeout: 15000 }).catch(() => {});
+  await wait(500);
+  check('Explain again keeps the follow-ups', explainCalls > explainsBefore && /Why does it saturate\?/.test(await page.locator('#doc-thread .followups').textContent()), explainCalls - explainsBefore + ' new explain request(s)');
   const sheet = await page.textContent('#doc-thread');
   check('the thread sheet shows the explanation and all its follow-ups in the reader',
     /In plain terms/.test(sheet) && /Why does it saturate\?/.test(sheet) && /Answered after the reload/.test(sheet)
       && (await page.locator('.anno-mark.anno-open').count()) > 0 && (await page.locator('#dialog[open]').count()) === 0, sheet.slice(0, 200));
   // A store change elsewhere (a pen stroke) leaves the sheet where it was: scroll, the composer and what is typed in it.
   await page.click('.tool[data-tool="pen"]');
-  await page.focus('#doc-thread .followup-form input');
+  await page.focus('#doc-thread .thread-composer input');
   await page.keyboard.type('half a question');
   const sheetBefore = await page.evaluate(() => {
     document.activeElement.dataset.probe = '1';
@@ -452,11 +524,11 @@ try {
   const sheetAfter = await page.evaluate(() => ({
     top: document.querySelector('#doc-thread').scrollTop,
     sameBox: document.activeElement?.dataset.probe === '1',
-    typed: document.querySelector('#doc-thread .followup-form input').value,
+    typed: document.querySelector('#doc-thread .thread-composer input').value,
   }));
   check('a store change keeps the sheet scrolled, the composer focused and its text',
     sheetBefore.top > 0 && sheetAfter.top === sheetBefore.top && sheetAfter.sameBox && sheetAfter.typed === 'half a question', JSON.stringify({ before: sheetBefore.top, ...sheetAfter }));
-  await page.fill('#doc-thread .followup-form input', '');
+  await page.fill('#doc-thread .thread-composer input', '');
   await page.click('.tool[data-tool="select"]');
   hangExplain = true;
   await page.click('#doc-thread [data-act="again"]');

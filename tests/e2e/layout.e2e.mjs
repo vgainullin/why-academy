@@ -190,21 +190,29 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       }
 
       await page.locator('#action-bar .action-btn:text-is("Explain")').click();
-      await page.waitForSelector('#dialog[open]');
-      await screen('explain-dialog');
-      const passage = await page.evaluate(() => document.querySelector('#dialog').textContent.replace(/\s+/g, ' '));
+      // Explain opens the sheet as a draft, with the composer at its bottom.
+      await page.waitForSelector('#doc-thread:not(.hidden) .thread-composer');
+      await page.waitForTimeout(300);
+      await screen('explain-draft');
+      const passage = await page.evaluate(() => document.querySelector('#doc-thread').textContent.replace(/\s+/g, ' '));
       check(`${tag} paper: Explain gets the whole selected passage`, passage.includes(phrase), passage.slice(0, 160));
+      const composer = await page.evaluate(() => {
+        const pane = document.querySelector('#doc-thread').getBoundingClientRect();
+        const c = document.querySelector('#doc-thread .thread-composer').getBoundingClientRect();
+        return { atBottom: Math.abs(c.bottom - pane.bottom) <= 2, inside: c.left >= pane.left && c.right <= pane.right + 1, h: Math.round(c.height) };
+      });
+      check(`${tag} paper: the draft's composer sits at the bottom of the sheet`, composer.atBottom && composer.inside, JSON.stringify(composer));
       if (!explained) {
-        await page.fill('#dialog textarea, #dialog input[type="text"]', 'Why does it saturate?');
-        await page.click('#dialog .btn-primary');
-        await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
+        await page.fill('#doc-thread .thread-composer input', 'Why does it saturate?');
+        await page.press('#doc-thread .thread-composer input', 'Enter');
+        await page.waitForSelector('#doc-thread .explain-card:not([data-task^="draft:"])', { state: 'attached' });
         // Saving the mark drops the selection; a selection made before that would go with it.
         await page.waitForFunction(() => getSelection().isCollapsed && !document.querySelector('.pdf-page .tsel'));
         explained = true;
       } else {
         // One explanation serves every run; the passage stays unmarked, so each run selects it afresh.
-        await page.click('#dialog .btn-secondary');
-        await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
+        await page.click('#doc-thread .thread-close');
+        await page.waitForSelector('#doc-thread.hidden', { state: 'attached' });
       }
       await page.waitForTimeout(400);
       // The explained mark carries its state chip inside the page, on top, and a tap opens its thread.
@@ -287,7 +295,7 @@ for (const [device, opts] of Object.entries(DEVICES)) {
 
       await openSidebar();
       await page.click('#open-study');
-      await page.waitForSelector('.explain-card .followup-form');
+      await page.waitForSelector('.explain-card');
       await screen('study');
 
       await page.click('#account-menu summary');

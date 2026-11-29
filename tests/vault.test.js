@@ -342,29 +342,50 @@ describe('equation LaTeX tidy-up', async () => {
 
 describe('streamChat stop and idle timeout', async () => {
   const { streamChat } = await import('../lib/vault/ai.js');
-  // A backend that opens a stream, sends one delta, then goes quiet forever.
-  const stall = () => {
+  const enc = s => new TextEncoder().encode(s);
+  // Runs fn with a fake backend whose stream body is written by feed(controller, signal).
+  const withBackend = async (feed, fn) => {
+    const saved = { window: globalThis.window, fetch: globalThis.fetch };
     globalThis.window = { WhyCommon: { chatRequest: () => ({ url: 'http://bridge.test', init: {}, backend: 'test' }) } };
     globalThis.fetch = async (url, init) => new Response(new ReadableStream({
       start(c) {
-        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
         init.signal.addEventListener('abort', () => c.error(init.signal.reason));
+        feed(c, init.signal);
       },
     }), { headers: { 'Content-Type': 'text/event-stream' } });
+    try {
+      return await fn();
+    } finally {
+      globalThis.window = saved.window;
+      globalThis.fetch = saved.fetch;
+    }
   };
+  // One delta, then silence forever.
+  const stall = c => c.enqueue(enc('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
 
-  test('a stream with no delta for the idle time fails with a retryable error', async () => {
-    stall();
+  test('a stream that goes silent for the idle time fails with a retryable error', async () => {
     const seen = [];
-    await assert.rejects(streamChat([], 10, 0, t => seen.push(t), undefined, 50), /sent nothing for .* Retry/);
+    await withBackend(stall, () => assert.rejects(streamChat([], 10, 0, t => seen.push(t), undefined, 50), /sent nothing for .* Retry/));
     assert.deepEqual(seen, ['Hi']);
   });
 
+  test('keep-alives past the idle time keep a slow first token alive', async () => {
+    const feed = (c, signal) => {
+      let n = 0;
+      const tick = setInterval(() => {
+        if (signal.aborted) return clearInterval(tick);
+        if (++n < 8) return c.enqueue(enc(': OPENROUTER PROCESSING\n\n')); // 8 x 20 ms, well past the 50 ms idle limit
+        clearInterval(tick);
+        c.enqueue(enc('data: {"choices":[{"delta":{"content":"Late"}}]}\n\ndata: [DONE]\n\n'));
+        c.close();
+      }, 20);
+    };
+    assert.equal(await withBackend(feed, () => streamChat([], 10, 0, () => {}, undefined, 50)), 'Late');
+  });
+
   test('Stop aborts the request with its own reason', async () => {
-    stall();
     const stop = new AbortController();
-    const run = streamChat([], 10, 0, () => stop.abort(new Error('Stopped.')), stop, 5000);
-    await assert.rejects(run, /^Error: Stopped\.$/);
+    await withBackend(stall, () => assert.rejects(streamChat([], 10, 0, () => stop.abort(new Error('Stopped.')), stop, 5000), /^Error: Stopped\.$/));
   });
 });
 

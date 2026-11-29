@@ -1754,8 +1754,9 @@ async function generateExplanation(taskId) {
     toast('Explanation ready in Study');
   } catch (e) {
     console.error('Explanation failed', e);
-    if (store.get(taskId)) await store.update(taskId, { error: friendlyError(e), pending: undefined });
     const msg = friendlyError(e);
+    // Stopped is not failed: an explanation already there stays good.
+    if (store.get(taskId)) await store.update(taskId, msg === STOPPED ? { pending: undefined } : { error: msg, pending: undefined });
     if (msg !== STOPPED) toast('Explanation failed: ' + msg, true, /API key/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
   } finally {
     explaining.delete(taskId);

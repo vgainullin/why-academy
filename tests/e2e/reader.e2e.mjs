@@ -32,6 +32,7 @@ await ctx.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIter
 let slowDraft = false;
 let streamed = 0;
 let failExplain = true;
+let hangExplain = false;
 let lastExplain = '';
 await ctx.route('https://openrouter.ai/**', async route => {
   const body = JSON.parse(route.request().postData());
@@ -41,6 +42,10 @@ await ctx.route('https://openrouter.ai/**', async route => {
     return route.fulfill({ status: 401, json: { error: { message: 'No auth credentials found' } } });
   }
   if (text.includes('not yet understood')) lastExplain = text;
+  if (text.includes('not yet understood') && hangExplain) {
+    await new Promise(r => setTimeout(r, 4000));
+    return route.abort().catch(() => {});
+  }
   if (text.includes('not yet understood') && failExplain) {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
@@ -339,6 +344,17 @@ try {
     (await page.inputValue('.explain-card .followup-form input')) === 'Hang please' && await page.isEnabled('.explain-card .followup-form input')
       && !(await page.locator('.explain-card .followup [data-stop]').count()) && !/Follow-up failed/.test(await page.textContent('#toast')));
   await page.fill('.explain-card .followup-form input', '');
+  // Stop on Explain again: the explanation already there stays good, not failed.
+  hangExplain = true;
+  await page.click('.explain-card [data-act="again"]');
+  await page.click('.explain-card [data-act="stop"]');
+  await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 5000 }).catch(() => {});
+  hangExplain = false;
+  const afterStop = await page.evaluate(async () => (await __wa.serverItems('task')).find(t => t.data.type === 'explain' && t.data.explanation));
+  check('Stop on Explain again keeps the explanation, with no error',
+    !!afterStop && !afterStop.data.error && !afterStop.data.pending && /In plain terms/.test(await page.textContent('.explain-card .explain-body'))
+      && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(await page.textContent('#toast')),
+    JSON.stringify(afterStop && { error: afterStop.data.error, pending: afterStop.data.pending }));
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

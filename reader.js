@@ -79,6 +79,7 @@ const state = {
   // On narrow screens the panel covers the page, so it never reopens by itself.
   panelOpen: localStorage.getItem('reader.panel') === '1' && !NARROW.matches,
   notebookOpen: localStorage.getItem('reader.notebook') === '1',
+  thread: null, // explain task whose thread sheet is open
   target: null, // current action target: { kind: 'selection'|'region'|'anno', ... }
   review: null, // { queue: [ids], index, revealed, done }
   panelFilter: 'all', // marks panel: 'all' | 'unclear'
@@ -869,6 +870,8 @@ async function importFiles(files) {
 
 function closeDoc() {
   sideEditor.close();
+  state.thread = null;
+  renderThread();
   if (state.pdf) state.pdf.destroy();
   state.pdf = null;
   state.docId = null;
@@ -911,7 +914,7 @@ async function openDoc(docId, page, annoId, query) {
       onEraseMark: (a, gesture) => eraseMark(a, gesture),
       onRegion: (p, rect) => showActions({ kind: 'region', page: p, rects: [rect], quote: view.textIn(p, rect) }),
       // Pencil tap on a mark opens it without switching to Select (#18).
-      onTapMark: (a, x, y) => showActions({ kind: 'anno', anno: store.get(a.id), anchor: { left: x, top: y, bottom: y, width: 0 } }),
+      onTapMark: tapMark,
       onTapAway: () => {
         if (!state.target) return false;
         hideActions();
@@ -1010,6 +1013,7 @@ function explainChip(anno, linked) {
 
 function refreshDocOverlays() {
   if (!state.pdf) return;
+  const openAnno = state.thread && store.get(state.thread)?.data.annoId;
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
@@ -1028,7 +1032,7 @@ function refreshDocOverlays() {
       ...details,
       a.data.comment ? 'Comment: ' + a.data.comment : '',
     ].filter(Boolean).join('\n');
-    return { ...a, marker, markerTitle, chip };
+    return { ...a, marker, markerTitle, chip, open: a.id === openAnno };
   });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
@@ -1219,7 +1223,7 @@ async function ensurePaperNotebook(docId) {
 async function applyNotebook() {
   const pane = $('#doc-notebook');
   pane.classList.toggle('hidden', !state.notebookOpen);
-  $('#split-handle').classList.toggle('hidden', !state.notebookOpen);
+  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
   $('#toggle-notebook').classList.toggle('active', state.notebookOpen);
   $('#toggle-notebook').setAttribute('aria-pressed', String(state.notebookOpen));
   if (!state.docId) return;
@@ -1336,11 +1340,11 @@ function rangeTarget(range, text) {
 const ACTIONS = {
   selection: ['highlight', 'explain', 'comment', 'card'],
   region: ['explain', 'comment', 'eqcard'],
-  anno: ['readexp', 'explain', 'comment', 'card', 'delete'],
+  anno: ['thread', 'explain', 'comment', 'card', 'delete'],
 };
 const ACTION_LABELS = {
   highlight: 'Highlight', comment: 'Comment', card: 'Card', explain: 'Explain', eqcard: 'Equation card',
-  delete: 'Delete', readexp: 'Read explanation',
+  delete: 'Delete', thread: 'Explanation',
 };
 
 function showActions(target) {
@@ -1355,8 +1359,8 @@ function showActions(target) {
   }
   // A saved region keeps the equation card it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
-  for (const act of isSavedRegion ? ['readexp', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
-    if (act === 'readexp' && !explanationFor(target.anno.id)) continue;
+  for (const act of isSavedRegion ? ['thread', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
+    if (act === 'thread' && !threadFor(target.anno.id)) continue;
     const b = document.createElement('button');
     b.className = 'action-btn' + (act === 'delete' ? ' danger' : '');
     b.textContent = ACTION_LABELS[act];
@@ -1531,9 +1535,9 @@ async function runActionNow(act) {
     return;
   }
 
-  if (act === 'readexp') {
+  if (act === 'thread') {
     hideActions();
-    showExplanation(explanationFor(target.anno.id));
+    openThread(threadFor(target.anno.id).id);
     return;
   }
 
@@ -1554,23 +1558,99 @@ async function runActionNow(act) {
   }
 }
 
-// The latest written explanation for a mark, if any.
-function explanationFor(annoId) {
+// A mark's explanation thread: its newest explain task, written or not.
+function threadFor(annoId) {
   return store.all('task')
-    .filter(t => t.data.type === 'explain' && t.data.annoId === annoId && t.data.explanation)
+    .filter(t => t.data.type === 'explain' && t.data.annoId === annoId)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
 }
 
-function showExplanation(t) {
-  const dlg = $('#dialog');
-  dlg.innerHTML = `<form method="dialog" class="dialog-form">
-      <h3></h3>
-      <div class="md-view explain-body"></div>
-      <div class="dialog-actions"><button value="cancel" class="btn btn-primary">Close</button></div>
-    </form>`;
-  dlg.querySelector('h3').textContent = t.data.text;
-  dlg.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation, resolveLink);
-  dlg.showModal();
+// One explanation thread per mark, in the split slot beside or under the
+// PDF. It shares the slot with the notebook: opening one closes the other.
+function openThread(taskId) {
+  state.thread = taskId;
+  if (state.notebookOpen) {
+    state.notebookOpen = false;
+    localStorage.setItem('reader.notebook', '0');
+    applyNotebook().catch(e => reportError('Notebook failed', e));
+  }
+  renderThread();
+  refreshDocOverlays(); // outline the mark
+  const t = store.get(taskId);
+  const a = t && store.get(t.data.annoId);
+  // After the PDF has re-fitted to the smaller pane.
+  if (a && state.pdf) setTimeout(() => state.pdf && state.pdf.showAnno(a), 300);
+}
+
+// A tap on a mark's chip opens its thread; on the mark itself, its actions.
+function tapMark(a, x, y) {
+  const thread = document.elementFromPoint(x, y)?.closest('[data-anno-chip]') && threadFor(a.id);
+  if (!thread) return showActions({ kind: 'anno', anno: store.get(a.id), anchor: { left: x, top: y, bottom: y, width: 0 } });
+  hideActions();
+  openThread(thread.id);
+}
+
+function closeThread() {
+  state.thread = null;
+  renderThread();
+  refreshDocOverlays();
+}
+
+function renderThread() {
+  const pane = $('#doc-thread');
+  const t = state.thread && store.get(state.thread);
+  const a = t && store.get(t.data.annoId);
+  if (!a) state.thread = null;
+  pane.classList.toggle('hidden', !state.thread);
+  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
+  if (!state.thread) {
+    pane.innerHTML = '';
+    return;
+  }
+  // A follow-up being typed survives a re-render; a sent one does not.
+  const box = pane.querySelector('.followup-form input');
+  const typed = box && !asking.has(t.id) ? box.value : '';
+  const focused = !!box && document.activeElement === box;
+
+  pane.innerHTML = `<div class="thread-top">
+      <button class="thread-head" title="Show the passage"><span class="thread-page"></span> <span class="thread-quote"></span></button>
+      <button class="icon-btn thread-close" aria-label="Close the explanation" title="Close">&times;</button>
+    </div>`;
+  pane.querySelector('.thread-page').textContent = 'p. ' + a.data.page;
+  pane.querySelector('.thread-quote').textContent = a.data.type === 'region' ? 'Region' : '“' + snippet(a.data.quote, 120) + '”';
+  pane.querySelector('.thread-head').addEventListener('click', () => state.pdf && state.pdf.showAnno(a));
+  pane.querySelector('.thread-close').addEventListener('click', closeThread);
+
+  const card = explanationCard(t, t.data.status === 'done');
+  const gen = explainState(t);
+  const body = card.querySelector('.explain-body');
+  if (gen === 'writing' && !body.innerHTML) body.innerHTML = `<p class="muted" data-wait="${t.data.pending || Date.now()}">Waiting for the model...</p>`;
+  if (gen === 'failed' || gen === 'interrupted') {
+    const err = document.createElement('div');
+    err.className = 'thread-error';
+    err.innerHTML = '<p class="task-error"></p><button class="btn-small" data-retry>Retry</button>';
+    err.querySelector('p').textContent = t.data.error || 'Interrupted before it finished (the page was closed or reloaded).';
+    err.querySelector('[data-retry]').addEventListener('click', () => generateExplanation(t.id));
+    if (/Settings/.test(t.data.error || '')) {
+      const s = document.createElement('button');
+      s.className = 'btn-small';
+      s.textContent = 'Settings';
+      s.addEventListener('click', () => $('#settings-btn').click());
+      err.appendChild(s);
+    }
+    body.after(err);
+  }
+  if (!t.data.explanation) {
+    // Nothing to follow up on or act on yet; writing keeps its Stop.
+    const form = card.querySelector('.followup-form');
+    form.q.disabled = form.querySelector('button').disabled = true;
+    if (gen !== 'writing') card.querySelector('.explain-foot').hidden = true;
+  }
+  pane.appendChild(card);
+
+  const nb = card.querySelector('.followup-form input');
+  if (typed && !nb.value) nb.value = typed;
+  if (focused && !nb.disabled) nb.focus();
 }
 
 // A region you work with (pin, rate, explain) gets its LaTeX read in the
@@ -1609,8 +1689,8 @@ async function createExplainTask(anno, isRegion, question) {
     docId,
     annoId: anno.id,
   });
-  toast('Writing an explanation: open Study to watch it appear.');
   generateExplanation(task.id);
+  if (state.docId === docId) openThread(task.id);
 }
 
 // Runs fn with a PdfView for the paper: the open one, or the file loaded
@@ -1698,6 +1778,7 @@ async function askFollowUp(taskId, question) {
   const stop = new AbortController();
   stops.set(taskId + ':f', stop);
   renderStudy();
+  renderThread();
   try {
     await store.update(taskId, { asking: { q: question, at: Date.now() } });
     if (!anno) throw new Error('The marked passage was deleted');
@@ -1728,6 +1809,7 @@ async function askFollowUp(taskId, question) {
     stops.delete(taskId + ':f');
     liveText.delete(taskId + ':f');
     if (state.view === 'study' && !state.review) renderStudy();
+    renderThread();
   }
 }
 
@@ -1757,7 +1839,7 @@ async function generateExplanation(taskId) {
     if (!store.get(taskId)) return;
     // Follow-ups stay: they are the reader's own questions and answers.
     await store.update(taskId, { explanation, status: 'ready', pending: undefined, error: undefined });
-    toast('Explanation ready in Study');
+    if (state.thread !== taskId) toast('Explanation ready in Study');
   } catch (e) {
     console.error('Explanation failed', e);
     const msg = friendlyError(e);
@@ -1770,6 +1852,7 @@ async function generateExplanation(taskId) {
     liveText.delete(taskId);
     renderSidebar();
     if (state.view === 'doc') refreshDocOverlays(); // the mark's chip leaves "writing"
+    renderThread();
     if (state.view === 'study' && !state.review) renderStudy();
   }
 }
@@ -2710,6 +2793,7 @@ store.addEventListener('change', e => {
     renderSidebar();
     if (state.view === 'doc') {
       refreshDocOverlays();
+      renderThread();
       if (state.panelMode !== 'contents') renderPanel();
       if (!$('#doc-notebook').contains(document.activeElement)) sideEditor.refreshFromStore();
     } else if (state.view === 'note') {
@@ -2961,6 +3045,7 @@ function wire() {
     state.notebookOpen = !state.notebookOpen;
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');
     if (state.notebookOpen && CRAMPED.matches) setSidebar(false);
+    if (state.notebookOpen && state.thread) closeThread();
     applyNotebook().catch(e => reportError('Notebook failed', e));
   });
 
@@ -3012,7 +3097,7 @@ function wire() {
     if (a && state.panelOpen && state.panelMode === 'marks') pointToMarkRow(a.id);
     else if (NARROW.matches && state.panelOpen) setPanel(false);
     if (drawing) return;
-    if (a) showActions({ kind: 'anno', anno: store.get(a.id), anchor: { left: e.clientX, top: e.clientY, bottom: e.clientY, width: 0 } });
+    if (a) tapMark(a, e.clientX, e.clientY);
     else if (state.target) hideActions();
   });
   $('#pdf-scroll').addEventListener('scroll', () => {

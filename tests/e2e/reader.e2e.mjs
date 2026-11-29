@@ -181,6 +181,8 @@ try {
   await page.fill('dialog textarea', 'Why do gradients vanish here?');
   await page.click('dialog button[value="ok"]');
   await page.waitForSelector('#toast.error');
+  check('a failed explanation shows Retry in the thread sheet', await page.locator('#doc-thread:not(.hidden) .thread-error [data-retry]').count() === 1);
+  await page.click('#doc-thread .thread-close');
   check('explain sends the question, the passage and its page, not the whole paper',
     lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && lastExplain.includes('It is on page 1 of 3.') && !lastExplain.includes('Glorot and Bengio'), lastExplain.slice(0, 300));
   check('selection menu is Highlight, Explain, Comment, Card', menu === 'Highlight|Explain|Comment|Card', menu);
@@ -413,6 +415,29 @@ try {
   await page.click('dialog button[value="ok"]');
   await wait(500);
   check('Save as note keeps the explanation to read', (await page.locator('.explain-card').count()) === 1);
+
+  // The thread in the reader: the answer and every follow-up, with the passage beside it.
+  await page.click('.explain-card a.source');
+  await page.waitForSelector('.anno-chip');
+  await wait(800);
+  await page.click('.tool[data-tool="select"]');
+  await page.click('.anno-chip');
+  await page.waitForSelector('#doc-thread:not(.hidden) .explain-body');
+  const sheet = await page.textContent('#doc-thread');
+  check('the thread sheet shows the explanation and all its follow-ups in the reader',
+    /In plain terms/.test(sheet) && /Why does it saturate\?/.test(sheet) && /Answered after the reload/.test(sheet)
+      && (await page.locator('.anno-mark.anno-open').count()) > 0 && (await page.locator('#dialog[open]').count()) === 0, sheet.slice(0, 200));
+  hangExplain = true;
+  await page.click('#doc-thread [data-act="again"]');
+  const live = await page.waitForSelector('#doc-thread .explain-body[data-live]', { timeout: 3000 }).then(() => true, () => false);
+  check('Explain again streams into the open sheet', live);
+  await page.click('#doc-thread [data-act="stop"]');
+  await page.waitForSelector('#doc-thread .explain-card:not(.is-writing)', { timeout: 5000 }).catch(() => {});
+  hangExplain = false;
+  await page.click('#doc-thread .thread-close');
+  check('closing the sheet gives the page back', await page.locator('#doc-thread.hidden').count() === 1 && await page.locator('#split-handle.hidden').count() === 1);
+  await page.evaluate(() => { location.hash = '#study'; });
+  await page.waitForSelector('.explain-card');
 
   const docId = (await page.evaluate(() => __wa.serverItems('doc')))[0].id;
 

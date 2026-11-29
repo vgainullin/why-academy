@@ -207,7 +207,7 @@ for (const [device, opts] of Object.entries(DEVICES)) {
         await page.waitForSelector('#dialog:not([open])', { state: 'attached' });
       }
       await page.waitForTimeout(400);
-      // The explained mark carries its state chip inside the page, on top, and a tap opens the mark.
+      // The explained mark carries its state chip inside the page, on top, and a tap opens its thread.
       const chip = await page.evaluate(() => {
         const c = document.querySelector('.anno-chip');
         if (!c) return null;
@@ -219,10 +219,21 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       check(`${tag} paper: the explained mark shows its chip on screen`, !!chip && chip.left >= 0 && chip.right <= chip.vw && chip.onTop, JSON.stringify(chip));
       if (chip) {
         await (fingers ? page.touchscreen.tap(chip.x, chip.y) : page.mouse.click(chip.x, chip.y));
-        const opened = await page.waitForSelector('#action-bar:not(.hidden)', { timeout: 3000 }).then(() => true, () => false);
-        check(`${tag} paper: a tap on the chip opens the mark`, opened);
-        await page.keyboard.press('Escape');
-        await page.waitForSelector('#action-bar.hidden', { state: 'attached' });
+        const opened = await page.waitForFunction(() => /In one sentence/.test(document.querySelector('#doc-thread:not(.hidden) .explain-body')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
+        await page.waitForTimeout(500);
+        await screen('thread');
+        // The passage stays on screen beside or above the sheet, and the sheet fits the screen.
+        const fit = await page.evaluate(() => {
+          const pdf = document.querySelector('#pdf-scroll').getBoundingClientRect();
+          const sheet = document.querySelector('#doc-thread').getBoundingClientRect();
+          const mark = document.querySelector('.anno-mark.anno-open')?.getBoundingClientRect();
+          return { pdfH: Math.round(pdf.height), sheetR: Math.round(sheet.right), sheetB: Math.round(sheet.bottom), vw: innerWidth, vh: innerHeight,
+            markIn: !!mark && mark.top >= pdf.top && mark.bottom <= pdf.bottom };
+        });
+        check(`${tag} paper: a tap on the chip opens its explanation in the sheet, passage still visible`,
+          opened && fit.pdfH > 80 && fit.sheetR <= fit.vw && fit.sheetB <= fit.vh && fit.markIn, JSON.stringify(fit));
+        await page.click('#doc-thread .thread-close');
+        await page.waitForSelector('#doc-thread.hidden', { state: 'attached' });
       }
 
       await select('An attention layer maps');

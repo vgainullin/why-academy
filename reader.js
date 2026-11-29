@@ -1039,7 +1039,7 @@ function refreshDocOverlays() {
   });
   // A draft's mark is saved only on send; it is drawn meanwhile so the passage stays shown.
   const draft = state.thread?.draft;
-  if (draft && !draft.saved && draft.anno.data.docId === state.docId) annos.push({ ...draft.anno, open: true });
+  if (draft && !draft.saved && draft.anno.data.docId === state.docId) annos.push({ ...draft.anno, open: true, draft: true });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
   for (const ink of store.forDoc(state.docId, 'ink')) state.pdf.setInk(ink.data.page, ink.data.strokes);
@@ -1601,7 +1601,6 @@ function threadAnno() {
 
 // A tap on a mark's chip opens its thread; on the mark itself, its actions.
 function tapMark(a, x, y) {
-  if (!store.get(a.id)) return; // a draft's unsaved mark
   const thread = document.elementFromPoint(x, y)?.closest('[data-anno-chip]') && threadFor(a.id);
   if (!thread) return showActions({ kind: 'anno', anno: store.get(a.id), anchor: { left: x, top: y, bottom: y, width: 0 } });
   hideActions();

@@ -197,6 +197,15 @@ try {
   }));
   check('Explain opens the sheet as a draft with the passage and the composer focused, no dialog',
     draft.focused && /gradients vanish/.test(draft.quote) && !draft.dialog && draft.shown, JSON.stringify(draft));
+  // The draft's mark is only drawn: a tap on it opens no menu and keeps the draft.
+  const draftPt = await page.evaluate(() => {
+    const r = document.querySelector('.anno-mark.anno-open').getBoundingClientRect();
+    return { x: r.left + Math.min(12, r.width / 4), y: r.top + r.height / 2 };
+  });
+  await page.mouse.click(draftPt.x, draftPt.y);
+  await wait(300);
+  check('a tap on the draft mark does nothing', await page.locator('#action-bar.hidden').count() === 1
+    && await page.locator('#doc-thread:not(.hidden) .explain-card[data-task^="draft:"]').count() === 1);
   await page.click('#doc-thread .thread-close');
   await wait(300);
   check('closing an empty draft leaves nothing behind', (await page.locator('.anno-mark').count()) === marksBefore && explainCalls === 0);

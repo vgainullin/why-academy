@@ -27,7 +27,7 @@ import { TouchSelect, textParts } from './lib/vault/touch-select.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
-import { explainPassage, answerFollowUp, equationToLatex, draftCard } from './lib/vault/ai.js';
+import { explainPassage, answerFollowUp, equationToLatex, draftCard, friendlyError } from './lib/vault/ai.js';
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
@@ -1644,26 +1644,6 @@ function explainState(task) {
   if (task.data.pending && Date.now() - task.data.pending > EXPLAIN_STALE_MS) return 'interrupted';
   if (task.data.pending) return 'writing';
   return 'idle';
-}
-
-// What a student can act on, instead of "Failed to fetch".
-function friendlyError(e) {
-  const msg = e && e.message ? e.message : String(e);
-  // fetch() rejects with a TypeError whose message names the network
-  // failure; other TypeErrors are bugs and keep their message.
-  if (e instanceof TypeError && /failed to fetch|networkerror|network connection|load failed/i.test(msg)) {
-    return "Couldn't reach the AI service. Check your connection, then Retry.";
-  }
-  // Own endpoint (the Claude bridge): its 401, 429 and 120 s kill mean other things.
-  if (C.handwriteBackend() !== 'openrouter') {
-    if (/HTTP 401|HTTP 403/.test(msg)) return 'The bridge rejected the endpoint token. Check it in Settings.';
-    if (/HTTP 429/.test(msg)) return 'The bridge is already answering three questions. Retry when one finishes.';
-    if (/claude exited without a reply \(code null\)/.test(msg)) return 'Claude on the bridge took over 2 minutes and was stopped. Retry, or ask about a smaller part.';
-  }
-  if (/HTTP 401|HTTP 403/.test(msg)) return 'The AI service rejected the API key. Check it in Settings.';
-  if (/HTTP 429/.test(msg)) return 'The AI service is rate limiting requests. Wait a minute, then Retry.';
-  if (/HTTP 5\d\d/.test(msg)) return 'The AI service had an error. Retry in a moment.';
-  return msg;
 }
 
 // What the model needs from the paper about a mark: the text around it, and

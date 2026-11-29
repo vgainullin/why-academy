@@ -80,6 +80,7 @@ const state = {
   panelOpen: localStorage.getItem('reader.panel') === '1' && !NARROW.matches,
   notebookOpen: localStorage.getItem('reader.notebook') === '1',
   thread: null, // explain task whose thread sheet is open
+  notebookBehind: false, // the notebook was open when the sheet took its place
   target: null, // current action target: { kind: 'selection'|'region'|'anno', ... }
   review: null, // { queue: [ids], index, revealed, done }
   panelFilter: 'all', // marks panel: 'all' | 'unclear'
@@ -872,6 +873,8 @@ function closeDoc() {
   sideEditor.close();
   state.thread = null;
   renderThread();
+  if (state.notebookBehind) state.notebookOpen = true;
+  state.notebookBehind = false;
   if (state.pdf) state.pdf.destroy();
   state.pdf = null;
   state.docId = null;
@@ -1567,11 +1570,13 @@ function threadFor(annoId) {
 
 // One explanation thread per mark, in the split slot beside or under the
 // PDF. It shares the slot with the notebook: opening one closes the other.
+// The notebook is only put aside, not turned off: it comes back with the
+// sheet closed, and reader.notebook keeps its setting.
 function openThread(taskId) {
   state.thread = taskId;
   if (state.notebookOpen) {
     state.notebookOpen = false;
-    localStorage.setItem('reader.notebook', '0');
+    state.notebookBehind = true;
     applyNotebook().catch(e => reportError('Notebook failed', e));
   }
   renderThread();
@@ -1579,7 +1584,7 @@ function openThread(taskId) {
   const t = store.get(taskId);
   const a = t && store.get(t.data.annoId);
   // After the PDF has re-fitted to the smaller pane.
-  if (a && state.pdf) setTimeout(() => state.pdf && state.pdf.showAnno(a), 300);
+  if (a && state.pdf) setTimeout(() => state.thread === taskId && state.pdf && state.pdf.showAnno(a), 300);
 }
 
 // A tap on a mark's chip opens its thread; on the mark itself, its actions.
@@ -1594,7 +1599,19 @@ function closeThread() {
   state.thread = null;
   renderThread();
   refreshDocOverlays();
+  if (state.notebookBehind) {
+    state.notebookBehind = false;
+    state.notebookOpen = true;
+    applyNotebook().catch(e => reportError('Notebook failed', e));
+  }
 }
+
+// The sheet is redrawn only when its own thread changes, and then in place:
+// its scroll position and the composer node (text, caret, focus and so the
+// iOS keyboard) stay. threadFollow: a sent follow-up's answer is kept in view
+// while it streams, until the reader scrolls the sheet.
+let threadKey = '';
+let threadFollow = false;
 
 function renderThread() {
   const pane = $('#doc-thread');
@@ -1605,22 +1622,60 @@ function renderThread() {
   $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
   if (!state.thread) {
     pane.innerHTML = '';
+    threadKey = '';
     return;
   }
-  // A follow-up being typed survives a re-render; a sent one does not.
-  const box = pane.querySelector('.followup-form input');
-  const typed = box && !asking.has(t.id) ? box.value : '';
-  const focused = !!box && document.activeElement === box;
+  const key = JSON.stringify([t.id, t.updatedAt, a.updatedAt, explainState(t), asking.has(t.id), stops.has(t.id), stops.has(t.id + ':f'), unsentAsk.get(t.id)]);
+  if (key === threadKey) return;
+  const wasAsking = JSON.parse(threadKey || '[]')[0] === t.id && JSON.parse(threadKey)[4];
+  threadKey = key;
+  const card = threadCard(t);
+  const old = pane.querySelector('.explain-card');
 
-  pane.innerHTML = `<div class="thread-top">
-      <button class="thread-head" title="Show the passage"><span class="thread-page"></span> <span class="thread-quote"></span></button>
-      <button class="icon-btn thread-close" aria-label="Close the explanation" title="Close">&times;</button>
-    </div>`;
+  if (!old || old.dataset.task !== t.id) {
+    pane.innerHTML = `<div class="thread-top">
+        <button class="thread-head" title="Show the passage"><span class="thread-page"></span> <span class="thread-quote"></span></button>
+        <button class="icon-btn thread-close" aria-label="Close the explanation" title="Close (Esc)">&times;</button>
+      </div>`;
+    pane.querySelector('.thread-head').addEventListener('click', () => {
+      const mark = state.thread && store.get(store.get(state.thread)?.data.annoId);
+      if (mark && state.pdf) state.pdf.showAnno(mark);
+    });
+    pane.querySelector('.thread-close').addEventListener('click', closeThread);
+    pane.appendChild(card);
+    threadFollow = false;
+  } else {
+    const top = pane.scrollTop;
+    for (const sel of ['.explain-head', '.explain-body', '.followups', '.explain-foot']) old.querySelector(sel).replaceWith(card.querySelector(sel));
+    old.querySelector('.thread-error')?.remove();
+    const err = card.querySelector('.thread-error');
+    if (err) old.querySelector('.explain-body').after(err);
+    old.className = card.className;
+    const form = old.querySelector('.followup-form');
+    form.q.disabled = form.querySelector('button').disabled = card.querySelector('.followup-form input').disabled;
+    // A sent question leaves the box; a failed or stopped one comes back to it.
+    if (asking.has(t.id)) form.q.value = '';
+    else if (!form.q.value && unsentAsk.has(t.id)) form.q.value = unsentAsk.get(t.id);
+    pane.scrollTop = top;
+  }
   pane.querySelector('.thread-page').textContent = 'p. ' + a.data.page;
   pane.querySelector('.thread-quote').textContent = a.data.type === 'region' ? 'Region' : '“' + snippet(a.data.quote, 120) + '”';
-  pane.querySelector('.thread-head').addEventListener('click', () => state.pdf && state.pdf.showAnno(a));
-  pane.querySelector('.thread-close').addEventListener('click', closeThread);
 
+  if (asking.has(t.id) && !wasAsking) threadFollow = true;
+  if (!asking.has(t.id)) threadFollow = false;
+  if (threadFollow) keepInThreadView(pane.querySelector('.followup:last-child'));
+}
+
+// Scrolls the sheet just enough to show the bottom of el.
+function keepInThreadView(el) {
+  const pane = $('#doc-thread');
+  if (!el || !pane.contains(el)) return;
+  const below = el.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom;
+  if (below > 0) pane.scrollTop += below + 8;
+}
+
+// The card in the sheet: the Study card, plus the states Study shows as a row.
+function threadCard(t) {
   const card = explanationCard(t, t.data.status === 'done');
   const gen = explainState(t);
   const body = card.querySelector('.explain-body');
@@ -1646,11 +1701,7 @@ function renderThread() {
     form.q.disabled = form.querySelector('button').disabled = true;
     if (gen !== 'writing') card.querySelector('.explain-foot').hidden = true;
   }
-  pane.appendChild(card);
-
-  const nb = card.querySelector('.followup-form input');
-  if (typed && !nb.value) nb.value = typed;
-  if (focused && !nb.disabled) nb.focus();
+  return card;
 }
 
 // A region you work with (pin, rate, explain) gets its LaTeX read in the
@@ -1737,6 +1788,7 @@ function showLiveText() {
     for (const el of document.querySelectorAll('[data-live]')) {
       const text = liveText.get(el.dataset.live);
       if (text) el.innerHTML = renderMarkdown(text, resolveLink);
+      if (threadFollow) keepInThreadView(el);
     }
   }, 200);
 }
@@ -1845,7 +1897,7 @@ async function generateExplanation(taskId) {
     const msg = friendlyError(e);
     // Stopped is not failed: an explanation already there stays good.
     if (store.get(taskId)) await store.update(taskId, msg === STOPPED ? { pending: undefined } : { error: msg, pending: undefined });
-    if (msg !== STOPPED) toast('Explanation failed: ' + msg, true, /Settings/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
+    if (msg !== STOPPED && state.thread !== taskId) toast('Explanation failed: ' + msg, true, /Settings/.test(msg) ? { label: 'Settings', run: () => $('#settings-btn').click() } : undefined);
   } finally {
     explaining.delete(taskId);
     stops.delete(taskId);
@@ -3041,6 +3093,7 @@ function wire() {
     const acct = $('#account-menu');
     if (acct.open && (!acct.contains(e.target) || e.target.closest('.account-pop button'))) acct.open = false;
   });
+  for (const ev of ['wheel', 'touchmove']) $('#doc-thread').addEventListener(ev, () => { threadFollow = false; }, { passive: true });
   $('#toggle-notebook').addEventListener('click', () => {
     state.notebookOpen = !state.notebookOpen;
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');
@@ -3172,6 +3225,7 @@ function wire() {
       }
       if (state.target) hideActions();
       else if (state.panelOpen && NARROW.matches) setPanel(false);
+      else if (state.thread) closeThread();
     }
   });
 

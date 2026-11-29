@@ -180,8 +180,10 @@ try {
   // Explain asks what to explain first; the request carries the question, the passage and where it is, not the whole paper.
   await page.fill('dialog textarea', 'Why do gradients vanish here?');
   await page.click('dialog button[value="ok"]');
-  await page.waitForSelector('#toast.error');
-  check('a failed explanation shows Retry in the thread sheet', await page.locator('#doc-thread:not(.hidden) .thread-error [data-retry]').count() === 1);
+  // The open sheet shows the failure itself, so no toast repeats it.
+  await page.waitForSelector('#doc-thread:not(.hidden) .thread-error [data-retry]', { timeout: 15000 }).catch(() => {});
+  check('a failed explanation shows Retry in the thread sheet, with no toast',
+    await page.locator('#doc-thread:not(.hidden) .thread-error [data-retry]').count() === 1 && !(await page.locator('#toast.error:not(.hidden)').count()));
   await page.click('#doc-thread .thread-close');
   check('explain sends the question, the passage and its page, not the whole paper',
     lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && lastExplain.includes('It is on page 1 of 3.') && !lastExplain.includes('Glorot and Bengio'), lastExplain.slice(0, 300));
@@ -427,6 +429,35 @@ try {
   check('the thread sheet shows the explanation and all its follow-ups in the reader',
     /In plain terms/.test(sheet) && /Why does it saturate\?/.test(sheet) && /Answered after the reload/.test(sheet)
       && (await page.locator('.anno-mark.anno-open').count()) > 0 && (await page.locator('#dialog[open]').count()) === 0, sheet.slice(0, 200));
+  // A store change elsewhere (a pen stroke) leaves the sheet where it was: scroll, the composer and what is typed in it.
+  await page.click('.tool[data-tool="pen"]');
+  await page.focus('#doc-thread .followup-form input');
+  await page.keyboard.type('half a question');
+  const sheetBefore = await page.evaluate(() => {
+    document.activeElement.dataset.probe = '1';
+    // A short sheet, so the thread scrolls.
+    document.querySelector('.doc-split').style.setProperty('--nb-size-v', '0.2');
+    const pane = document.querySelector('#doc-thread');
+    pane.scrollTop = 120;
+    return { top: pane.scrollTop };
+  });
+  const strokesBefore = (await page.evaluate(() => __wa.serverItems('ink'))).reduce((n, it) => n + (it.deleted ? 0 : it.data.strokes.length), 0);
+  await page.evaluate(() => __wa.penOnPage(1, 0.2, 0.6, 0.93));
+  for (let i = 0; i < 20; i++) {
+    const n = (await page.evaluate(() => __wa.serverItems('ink'))).reduce((m, it) => m + (it.deleted ? 0 : it.data.strokes.length), 0);
+    if (n > strokesBefore) break;
+    await wait(300);
+  }
+  await wait(300);
+  const sheetAfter = await page.evaluate(() => ({
+    top: document.querySelector('#doc-thread').scrollTop,
+    sameBox: document.activeElement?.dataset.probe === '1',
+    typed: document.querySelector('#doc-thread .followup-form input').value,
+  }));
+  check('a store change keeps the sheet scrolled, the composer focused and its text',
+    sheetBefore.top > 0 && sheetAfter.top === sheetBefore.top && sheetAfter.sameBox && sheetAfter.typed === 'half a question', JSON.stringify({ before: sheetBefore.top, ...sheetAfter }));
+  await page.fill('#doc-thread .followup-form input', '');
+  await page.click('.tool[data-tool="select"]');
   hangExplain = true;
   await page.click('#doc-thread [data-act="again"]');
   const live = await page.waitForSelector('#doc-thread .explain-body[data-live]', { timeout: 3000 }).then(() => true, () => false);
@@ -434,8 +465,19 @@ try {
   await page.click('#doc-thread [data-act="stop"]');
   await page.waitForSelector('#doc-thread .explain-card:not(.is-writing)', { timeout: 5000 }).catch(() => {});
   hangExplain = false;
+  await page.keyboard.press('Escape');
+  check('Escape closes the sheet and gives the page back', await page.locator('#doc-thread.hidden').count() === 1 && await page.locator('#split-handle.hidden').count() === 1);
+  // The sheet puts the notebook aside, and it comes back when the sheet closes.
+  await page.click('#toggle-notebook');
+  await page.waitForSelector('#doc-notebook:not(.hidden)');
+  await page.click('.anno-chip');
+  await page.waitForSelector('#doc-thread:not(.hidden)');
+  const aside = await page.locator('#doc-notebook.hidden').count() === 1;
   await page.click('#doc-thread .thread-close');
-  check('closing the sheet gives the page back', await page.locator('#doc-thread.hidden').count() === 1 && await page.locator('#split-handle.hidden').count() === 1);
+  await page.waitForSelector('#doc-notebook:not(.hidden)', { timeout: 3000 }).catch(() => {});
+  check('the notebook steps aside for the sheet and comes back, still switched on',
+    aside && await page.locator('#doc-notebook:not(.hidden)').count() === 1 && await page.evaluate(() => localStorage.getItem('reader.notebook')) === '1');
+  await page.click('#toggle-notebook');
   await page.evaluate(() => { location.hash = '#study'; });
   await page.waitForSelector('.explain-card');
 

@@ -350,11 +350,14 @@ try {
   await page.click('.explain-card [data-act="stop"]');
   await page.waitForFunction(() => document.querySelector('.explain-card') && !document.querySelector('.explain-card.is-writing'), null, { timeout: 5000 }).catch(() => {});
   hangExplain = false;
-  const afterStop = await page.evaluate(async () => (await __wa.serverItems('task')).find(t => t.data.type === 'explain' && t.data.explanation));
+  const explains = await page.evaluate(async () => (await __wa.serverItems('task')).filter(t => !t.deleted && t.data && t.data.type === 'explain')
+    .map(t => ({ explanation: !!t.data.explanation, error: t.data.error, pending: t.data.pending })));
+  const body = await page.textContent('.explain-card .explain-body').catch(() => 'no card');
+  const toastText = await page.textContent('#toast');
   check('Stop on Explain again keeps the explanation, with no error',
-    !!afterStop && !afterStop.data.error && !afterStop.data.pending && /In plain terms/.test(await page.textContent('.explain-card .explain-body'))
-      && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(await page.textContent('#toast')),
-    JSON.stringify(afterStop && { error: afterStop.data.error, pending: afterStop.data.pending }));
+    explains.some(t => t.explanation && !t.error && !t.pending) && /In plain terms/.test(body)
+      && !(await page.locator('.explain-card.is-writing').count()) && !/Explanation failed|Stopped/.test(toastText),
+    JSON.stringify({ explains, body: body.slice(0, 60), toast: toastText }));
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');

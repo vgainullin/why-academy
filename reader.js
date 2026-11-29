@@ -1671,10 +1671,11 @@ function paperMaterial(anno) {
 }
 
 // Follow-up questions on an explanation. asking: the question being answered
-// in this tab (also stored on the task as data.asking, so a reload shows it as
-// interrupted with Retry); unsentAsk: a question whose answer failed, put back
-// in the box to retry.
-// shortcut: a follow-up in flight in another tab shows as interrupted here, add a timestamp if that confuses
+// in this tab. It is also stored on the task as data.asking = { q, at }: other
+// tabs and devices show it as in progress, and once older than
+// EXPLAIN_STALE_MS (like an explanation's pending) as interrupted with Retry.
+// unsentAsk: a question whose answer failed, put back in the box to retry; a
+// failed Retry must keep doing that and clear data.asking.
 const asking = new Map(); // taskId -> question
 const unsentAsk = new Map(); // taskId -> question
 
@@ -1687,7 +1688,7 @@ async function askFollowUp(taskId, question) {
   unsentAsk.delete(taskId);
   renderStudy();
   try {
-    await store.update(taskId, { asking: question });
+    await store.update(taskId, { asking: { q: question, at: Date.now() } });
     if (!anno) throw new Error('The marked passage was deleted');
     const answer = await answerFollowUp({
       docTitle: doc ? doc.data.title : '',
@@ -2444,8 +2445,9 @@ function explanationCard(t, archived) {
   el.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation || '', resolveLink);
   const thread = el.querySelector('.followups');
   const pending = asking.get(t.id);
-  const interrupted = !pending && t.data.asking;
-  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(interrupted ? [{ q: interrupted, interrupted }] : [])]) {
+  const stored = !pending && t.data.asking;
+  const stale = !!stored && Date.now() - stored.at > EXPLAIN_STALE_MS;
+  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(stored ? [{ q: stored.q, interrupted: stale, elsewhere: !stale }] : [])]) {
     const item = document.createElement('div');
     item.className = 'followup';
     item.innerHTML = '<p class="followup-q"></p><div class="md-view"></div>';
@@ -2455,6 +2457,8 @@ function explanationCard(t, archived) {
     else if (f.interrupted) {
       answer.innerHTML = '<p class="task-error">Interrupted before the answer arrived (the page was closed or reloaded).</p><button class="btn-small" data-retry-ask>Retry</button>';
       answer.querySelector('[data-retry-ask]').addEventListener('click', () => askFollowUp(t.id, f.q));
+    } else if (f.elsewhere) {
+      answer.innerHTML = '<p class="muted">Being answered in another tab or on another device...</p>';
     } else {
       answer.dataset.live = t.id + ':f';
       answer.innerHTML = liveText.has(t.id + ':f')
@@ -2465,7 +2469,7 @@ function explanationCard(t, archived) {
   }
   const askForm = el.querySelector('.followup-form');
   askForm.q.value = unsentAsk.get(t.id) || '';
-  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || !!interrupted || explainState(t) === 'writing';
+  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || !!stored || explainState(t) === 'writing';
   askForm.addEventListener('submit', e => {
     e.preventDefault();
     const q = askForm.q.value.trim();

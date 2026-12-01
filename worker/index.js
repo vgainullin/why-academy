@@ -168,7 +168,7 @@ async function handleRegisterVerify(request, env) {
   if (limited) return limited;
   const { body, error } = await readJson(request, MAX_AUTH_BYTES);
   if (error) return error;
-  const account = await verifyRegistration(request, env.DB, { credential: body && body.credential });
+  const account = await verifyRegistration(request, env.DB, { credential: body && body.credential, displayName: body ? body.displayName : undefined });
   return signedIn(request, env, account);
 }
 

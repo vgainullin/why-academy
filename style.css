@@ -1907,6 +1907,9 @@ main {
   border-radius: 12px;
   padding: 18px;
   width: min(420px, calc(100vw - 24px));
+  margin: auto;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
   background: var(--block-bg);
   color: var(--fg);

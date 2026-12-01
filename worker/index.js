@@ -36,6 +36,7 @@ import {
   verifyAuthentication,
   deleteExpiredChallenges,
   createSignInCode,
+  createAccountWithoutPasskey,
   consumeSignInCode,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
@@ -94,6 +95,7 @@ export default {
       switch (route) {
         case 'POST /api/auth/register/options': return await handleRegisterOptions(request, env);
         case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
+        case 'POST /api/auth/register/nopasskey': return await handleRegisterNoPasskey(request, env);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
         case 'POST /api/auth/code': return await withSession(request, env, handleNewCode);
@@ -168,6 +170,14 @@ async function handleRegisterVerify(request, env) {
   if (error) return error;
   const account = await verifyRegistration(request, env.DB, { credential: body && body.credential });
   return signedIn(request, env, account);
+}
+
+async function handleRegisterNoPasskey(request, env) {
+  const limited = await rateLimitAuth(request, env);
+  if (limited) return limited;
+  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+  if (error) return error;
+  return signedIn(request, env, await createAccountWithoutPasskey(env.DB, body && body.displayName));
 }
 
 async function handleLoginOptions(request, env) {

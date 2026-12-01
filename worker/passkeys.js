@@ -160,6 +160,18 @@ export async function verifyRegistration(request, db, { account, credential }) {
   return { id: challenge.account_id, displayName: challenge.display_name };
 }
 
+// No passkey on this device (a Linux PC): the account starts with only this
+// browser's session. A passkey or a sign-in code can be added from it later.
+export async function createAccountWithoutPasskey(db, displayName) {
+  const account = { id: crypto.randomUUID(), displayName: cleanDisplayName(displayName) };
+  const now = Date.now();
+  await db
+    .prepare('INSERT INTO accounts (id, display_name, created_at, last_login_at) VALUES (?, ?, ?, ?)')
+    .bind(account.id, account.displayName, now, now)
+    .run();
+  return account;
+}
+
 // ── Sign-in ──
 
 export async function authenticationOptions(request, db) {

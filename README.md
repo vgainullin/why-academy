@@ -2,7 +2,7 @@
 
 Why Academy is a reader for papers and textbook chapters that asks *why*. Open a PDF on your phone, iPad or laptop, select the line you don't follow, and ask for an explanation. The answer stays pinned to that passage, you can keep asking follow-up questions, and anything worth keeping becomes a flashcard or a note. Everything syncs to a passkey account and works offline.
 
-**Use it:** [why-reader.openrnd.dev](https://why-reader.openrnd.dev/reader.html) (also at [why-academy.gainullin.workers.dev](https://why-academy.gainullin.workers.dev/reader.html))
+**Use it:** [why-reader.openrnd.dev](https://why-reader.openrnd.dev/reader) (also at [why-academy.gainullin.workers.dev/reader](https://why-academy.gainullin.workers.dev/reader))
 
 The rest of Why Academy (interactive derive-it-yourself lessons, a handwriting derivation playground and a quadratics game) is described [below](#more-in-why-academy).
 

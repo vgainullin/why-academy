@@ -134,10 +134,13 @@ async function withSession(request, env, handler) {
   return response;
 }
 
-function publicUser(user, env) {
+async function publicUser(user, env) {
+  // hasPasskey false: the client warns before a sign-out that would lock the account out.
+  const passkey = await env.DB.prepare('SELECT 1 FROM passkeys WHERE account_id = ? LIMIT 1').bind(user.id).first();
   return {
     user: { id: user.id, displayName: user.displayName },
     isAllowlisted: isUserAllowed(user.id, env.ALLOWED_USERS),
+    hasPasskey: !!passkey,
   };
 }
 
@@ -152,7 +155,7 @@ async function signedIn(request, env, account) {
   // Signing in again replaces, rather than orphans, the current session.
   await destroySession(request, env.DB);
   const { cookie } = await createSession(env.DB, account.id);
-  return json(publicUser(account, env), 200, { 'Set-Cookie': cookie });
+  return json(await publicUser(account, env), 200, { 'Set-Cookie': cookie });
 }
 
 async function handleRegisterOptions(request, env) {
@@ -228,7 +231,7 @@ async function handleLogout(request, env) {
 }
 
 async function handleMe(request, env, user) {
-  return json(publicUser(user, env));
+  return json(await publicUser(user, env));
 }
 
 // ── Settings ──

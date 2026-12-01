@@ -35,6 +35,8 @@ import {
   authenticationOptions,
   verifyAuthentication,
   deleteExpiredChallenges,
+  RELATED_HOSTS,
+  relatedOrigins,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
@@ -65,6 +67,9 @@ const MAX_FEEDBACK_BYTES = 64 * 1024;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/.well-known/webauthn') return json({ origins: relatedOrigins(url.hostname) });
+    // The reader's own host serves the reader at / (same directory, so relative paths hold).
+    if (url.pathname === '/' && url.hostname in RELATED_HOSTS) return env.ASSETS.fetch(new Request(url.origin + '/reader', request));
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
     // Bearer token, no cookie: the bridge itself calls /register with no Origin.

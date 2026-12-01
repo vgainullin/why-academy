@@ -35,8 +35,8 @@ import {
   authenticationOptions,
   verifyAuthentication,
   deleteExpiredChallenges,
-  RELATED_HOSTS,
-  relatedOrigins,
+  createHandoff,
+  consumeHandoff,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
@@ -61,15 +61,17 @@ import {
   forgetFile,
 } from './vault.js';
 
+// The reader's own address. Passkeys are per host, so accounts reach it via a handoff link.
+const READER_HOST = 'why-reader.openrnd.dev';
+
 const MAX_AUTH_BYTES = 16 * 1024;
 const MAX_FEEDBACK_BYTES = 64 * 1024;
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === '/.well-known/webauthn') return json({ origins: relatedOrigins(url.hostname) });
     // The reader's own host serves the reader at / (same directory, so relative paths hold).
-    if (url.pathname === '/' && url.hostname in RELATED_HOSTS) return env.ASSETS.fetch(new Request(url.origin + '/reader', request));
+    if (url.pathname === '/' && url.hostname === READER_HOST) return env.ASSETS.fetch(new Request(url.origin + '/reader', request));
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
     // Bearer token, no cookie: the bridge itself calls /register with no Origin.
@@ -94,6 +96,8 @@ export default {
         case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
+        case 'GET /api/handoff': return await handleHandoffIn(request, env, url);
+        case 'POST /api/handoff': return await withSession(request, env, handleHandoffOut);
         case 'POST /api/auth/logout': return await handleLogout(request, env);
         case 'POST /api/passkeys/options': return await withSession(request, env, handleAddPasskeyOptions);
         case 'POST /api/passkeys/verify': return await withSession(request, env, handleAddPasskeyVerify);
@@ -190,6 +194,25 @@ async function handleAddPasskeyVerify(request, env, user) {
   if (error) return error;
   await verifyRegistration(request, env.DB, { account: user, credential: body && body.credential });
   return json({ ok: true });
+}
+
+// Signed in here: a link that signs the same account in on the reader's host.
+async function handleHandoffOut(request, env, user) {
+  const token = await createHandoff(env.DB, user.id);
+  return json({ url: 'https://' + READER_HOST + '/api/handoff?t=' + encodeURIComponent(token) });
+}
+
+// Opened on the reader's host: a valid link starts a session, then the reader loads.
+async function handleHandoffIn(request, env, url) {
+  const limited = await rateLimitAuth(request, env);
+  if (limited) return limited;
+  const accountId = await consumeHandoff(env.DB, url.searchParams.get('t') || '');
+  const headers = new Headers({ Location: url.origin + '/' });
+  if (accountId) {
+    await destroySession(request, env.DB);
+    headers.append('Set-Cookie', (await createSession(env.DB, accountId)).cookie);
+  }
+  return new Response(null, { status: 302, headers });
 }
 
 async function handleLogout(request, env) {

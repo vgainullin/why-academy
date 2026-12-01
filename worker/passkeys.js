@@ -22,18 +22,30 @@ const DEFAULT_DISPLAY_NAME = 'Why Academy learner';
 
 export class PasskeyError extends Error {}
 
-// Hosts that share another host's passkeys (WebAuthn related origins): the
-// relying party is the main host, which lists these at /.well-known/webauthn.
-// Needs Chrome 128+ or Safari 18+; elsewhere, sign-in on the alias fails.
-export const RELATED_HOSTS = { 'why-reader.openrnd.dev': 'why-academy.gainullin.workers.dev' };
-
-export function relatedOrigins(hostname) {
-  return Object.keys(RELATED_HOSTS).filter(h => RELATED_HOSTS[h] === hostname).map(h => 'https://' + h);
-}
-
 function relyingParty(request) {
   const url = new URL(request.url);
-  return { rpID: RELATED_HOSTS[url.hostname] || url.hostname, origin: url.origin };
+  return { rpID: url.hostname, origin: url.origin };
+}
+
+// Sign-in codes: a signed-in device shows one, a device with no passkey types it.
+// Single use, 5 minutes; 8 characters from 31 (no 0/O, 1/I/L), ~40 bits.
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+export function normalizeCode(raw) {
+  return typeof raw === 'string' ? raw.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+}
+
+export async function createSignInCode(db, accountId) {
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+  await saveChallenge(db, code, 'signin_code', accountId, null);
+  return code;
+}
+
+export async function consumeSignInCode(db, raw) {
+  const code = normalizeCode(raw);
+  if (code.length !== 8) return null;
+  const row = await consumeChallenge(db, code, 'signin_code');
+  return row ? row.account_id : null;
 }
 
 export function cleanDisplayName(raw) {

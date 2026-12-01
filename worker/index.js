@@ -35,8 +35,8 @@ import {
   authenticationOptions,
   verifyAuthentication,
   deleteExpiredChallenges,
-  RELATED_HOSTS,
-  relatedOrigins,
+  createSignInCode,
+  consumeSignInCode,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
@@ -61,15 +61,17 @@ import {
   forgetFile,
 } from './vault.js';
 
+// The reader's own address (passkeys are per host; sign-in codes cross hosts).
+const READER_HOST = 'why-reader.openrnd.dev';
+
 const MAX_AUTH_BYTES = 16 * 1024;
 const MAX_FEEDBACK_BYTES = 64 * 1024;
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === '/.well-known/webauthn') return json({ origins: relatedOrigins(url.hostname) });
     // The reader's own host serves the reader at / (same directory, so relative paths hold).
-    if (url.pathname === '/' && url.hostname in RELATED_HOSTS) return env.ASSETS.fetch(new Request(url.origin + '/reader', request));
+    if (url.pathname === '/' && url.hostname === READER_HOST) return env.ASSETS.fetch(new Request(url.origin + '/reader', request));
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
     // Bearer token, no cookie: the bridge itself calls /register with no Origin.
@@ -94,6 +96,8 @@ export default {
         case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
+        case 'POST /api/auth/code': return await withSession(request, env, handleNewCode);
+        case 'POST /api/auth/code/redeem': return await handleRedeemCode(request, env);
         case 'POST /api/auth/logout': return await handleLogout(request, env);
         case 'POST /api/passkeys/options': return await withSession(request, env, handleAddPasskeyOptions);
         case 'POST /api/passkeys/verify': return await withSession(request, env, handleAddPasskeyVerify);
@@ -190,6 +194,22 @@ async function handleAddPasskeyVerify(request, env, user) {
   if (error) return error;
   await verifyRegistration(request, env.DB, { account: user, credential: body && body.credential });
   return json({ ok: true });
+}
+
+async function handleNewCode(request, env, user) {
+  return json({ code: await createSignInCode(env.DB, user.id) });
+}
+
+async function handleRedeemCode(request, env) {
+  const limited = await rateLimitAuth(request, env);
+  if (limited) return limited;
+  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+  if (error) return error;
+  const accountId = await consumeSignInCode(env.DB, body && body.code);
+  if (!accountId) return json({ error: 'Code not valid or expired' }, 400);
+  const account = await env.DB.prepare('SELECT id, display_name FROM accounts WHERE id = ?').bind(accountId).first();
+  if (!account) return json({ error: 'Code not valid or expired' }, 400);
+  return signedIn(request, env, { id: account.id, displayName: account.display_name });
 }
 
 async function handleLogout(request, env) {

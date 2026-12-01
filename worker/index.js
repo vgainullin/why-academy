@@ -69,7 +69,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/.well-known/webauthn') return json({ origins: relatedOrigins(url.hostname) });
     // The reader's own host opens straight into the reader.
-    if (url.pathname === '/' && url.hostname in RELATED_HOSTS) return Response.redirect(url.origin + '/reader.html', 302);
+    if (url.pathname === '/' && url.hostname in RELATED_HOSTS) return Response.redirect(url.origin + '/reader', 302);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
     // Bearer token, no cookie: the bridge itself calls /register with no Origin.

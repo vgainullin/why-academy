@@ -27,15 +27,24 @@ function relyingParty(request) {
   return { rpID: url.hostname, origin: url.origin };
 }
 
-// One-time sign-in link to another of our hosts (passkeys are per host). Single use, 5 minutes.
-export async function createHandoff(db, accountId) {
-  const token = isoBase64URL.fromBuffer(crypto.getRandomValues(new Uint8Array(32)));
-  await saveChallenge(db, token, 'handoff', accountId, null);
-  return token;
+// Sign-in codes: a signed-in device shows one, a device with no passkey types it.
+// Single use, 5 minutes; 8 characters from 31 (no 0/O, 1/I/L), ~40 bits.
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+export function normalizeCode(raw) {
+  return typeof raw === 'string' ? raw.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
 }
 
-export async function consumeHandoff(db, token) {
-  const row = await consumeChallenge(db, token, 'handoff');
+export async function createSignInCode(db, accountId) {
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+  await saveChallenge(db, code, 'signin_code', accountId, null);
+  return code;
+}
+
+export async function consumeSignInCode(db, raw) {
+  const code = normalizeCode(raw);
+  if (code.length !== 8) return null;
+  const row = await consumeChallenge(db, code, 'signin_code');
   return row ? row.account_id : null;
 }
 

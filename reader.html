@@ -27,6 +27,7 @@
     <div id="auth-area">
       <button id="signin-btn" class="btn-signin hidden">Sign in</button>
       <button id="signup-btn" class="btn-signin hidden">Create account</button>
+      <button id="code-signin-btn" class="btn-signin hidden" title="Sign in with a code from a device where you are signed in">Try another way</button>
       <!-- Account and settings stay out of the way while reading (tester feedback #18). -->
       <details id="account-menu" class="account-menu">
         <summary class="btn-settings" title="Settings and account">&#8943;</summary>
@@ -36,7 +37,7 @@
           <div id="user-info" class="hidden">
             <span id="user-name"></span>
             <button id="add-passkey-btn" class="btn-small" title="Register a passkey from another device">Add passkey</button>
-            <button id="handoff-btn" class="btn-small hidden" title="Sign this account in on why-reader.openrnd.dev, then add a passkey there">Open on why-reader</button>
+            <button id="code-new-btn" class="btn-small" title="Show a one-time code to sign in on a device without your passkey">Sign in another device</button>
             <button id="signout-btn" class="btn-small">Sign out</button>
           </div>
         </div>

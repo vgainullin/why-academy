@@ -35,8 +35,8 @@ import {
   authenticationOptions,
   verifyAuthentication,
   deleteExpiredChallenges,
-  createHandoff,
-  consumeHandoff,
+  createSignInCode,
+  consumeSignInCode,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
@@ -61,7 +61,7 @@ import {
   forgetFile,
 } from './vault.js';
 
-// The reader's own address. Passkeys are per host, so accounts reach it via a handoff link.
+// The reader's own address (passkeys are per host; sign-in codes cross hosts).
 const READER_HOST = 'why-reader.openrnd.dev';
 
 const MAX_AUTH_BYTES = 16 * 1024;
@@ -96,8 +96,8 @@ export default {
         case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
-        case 'GET /api/handoff': return await handleHandoffIn(request, env, url);
-        case 'POST /api/handoff': return await withSession(request, env, handleHandoffOut);
+        case 'POST /api/auth/code': return await withSession(request, env, handleNewCode);
+        case 'POST /api/auth/code/redeem': return await handleRedeemCode(request, env);
         case 'POST /api/auth/logout': return await handleLogout(request, env);
         case 'POST /api/passkeys/options': return await withSession(request, env, handleAddPasskeyOptions);
         case 'POST /api/passkeys/verify': return await withSession(request, env, handleAddPasskeyVerify);
@@ -196,23 +196,20 @@ async function handleAddPasskeyVerify(request, env, user) {
   return json({ ok: true });
 }
 
-// Signed in here: a link that signs the same account in on the reader's host.
-async function handleHandoffOut(request, env, user) {
-  const token = await createHandoff(env.DB, user.id);
-  return json({ url: 'https://' + READER_HOST + '/api/handoff?t=' + encodeURIComponent(token) });
+async function handleNewCode(request, env, user) {
+  return json({ code: await createSignInCode(env.DB, user.id) });
 }
 
-// Opened on the reader's host: a valid link starts a session, then the reader loads.
-async function handleHandoffIn(request, env, url) {
+async function handleRedeemCode(request, env) {
   const limited = await rateLimitAuth(request, env);
   if (limited) return limited;
-  const accountId = await consumeHandoff(env.DB, url.searchParams.get('t') || '');
-  const headers = new Headers({ Location: url.origin + '/' });
-  if (accountId) {
-    await destroySession(request, env.DB);
-    headers.append('Set-Cookie', (await createSession(env.DB, accountId)).cookie);
-  }
-  return new Response(null, { status: 302, headers });
+  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+  if (error) return error;
+  const accountId = await consumeSignInCode(env.DB, body && body.code);
+  if (!accountId) return json({ error: 'Code not valid or expired' }, 400);
+  const account = await env.DB.prepare('SELECT id, display_name FROM accounts WHERE id = ?').bind(accountId).first();
+  if (!account) return json({ error: 'Code not valid or expired' }, 400);
+  return signedIn(request, env, { id: account.id, displayName: account.display_name });
 }
 
 async function handleLogout(request, env) {

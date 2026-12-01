@@ -1016,7 +1016,7 @@ function explainChip(anno, linked) {
 
 function refreshDocOverlays() {
   if (!state.pdf) return;
-  const openAnno = state.thread && store.get(state.thread)?.data.annoId;
+  const openAnno = threadAnno()?.id;
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
@@ -1037,6 +1037,9 @@ function refreshDocOverlays() {
     ].filter(Boolean).join('\n');
     return { ...a, marker, markerTitle, chip, open: a.id === openAnno };
   });
+  // A draft's mark is saved only on send; it is drawn meanwhile so the passage stays shown.
+  const draft = state.thread?.draft;
+  if (draft && !draft.saved && draft.anno.data.docId === state.docId) annos.push({ ...draft.anno, open: true, draft: true });
   state.pdf.setAnnos(annos);
   state.pdf.setBookmarks(pageBookmarks(state.docId).map(b => b.page));
   for (const ink of store.forDoc(state.docId, 'ink')) state.pdf.setInk(ink.data.page, ink.data.strokes);
@@ -1363,7 +1366,8 @@ function showActions(target) {
   // A saved region keeps the equation card it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
   for (const act of isSavedRegion ? ['thread', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
-    if (act === 'thread' && !threadFor(target.anno.id)) continue;
+    // One thread per mark: Explanation opens it, so a mark has one or the other.
+    if (target.kind === 'anno' && act === (threadFor(target.anno.id) ? 'explain' : 'thread')) continue;
     const b = document.createElement('button');
     b.className = 'action-btn' + (act === 'delete' ? ' danger' : '');
     b.textContent = ACTION_LABELS[act];
@@ -1522,7 +1526,6 @@ function runAction(act) {
 async function runActionNow(act) {
   const target = state.target;
   if (!target) return;
-  const page = target.page || (target.anno && target.anno.data.page);
   const isRegion = target.kind === 'region' || (target.anno && target.anno.data.type === 'region');
 
   if (act === 'delete') {
@@ -1556,8 +1559,9 @@ async function runActionNow(act) {
   } else if (act === 'card' || act === 'eqcard') {
     await cardDialog(p, act === 'eqcard' || isRegion);
   } else if (act === 'explain') {
-    const question = await askWhatToExplain(quote || `Region on p. ${page}`);
-    if (question !== null) await createExplainTask(await commitAnno(p), isRegion, question);
+    // A region dragged over a marked one reuses that mark and so its thread.
+    const t = p.saved && threadFor(p.anno.id);
+    openThread(t ? t.id : { draft: p, isRegion });
   }
 }
 
@@ -1572,8 +1576,10 @@ function threadFor(annoId) {
 // PDF. It shares the slot with the notebook: opening one closes the other.
 // The notebook is only put aside, not turned off: it comes back with the
 // sheet closed, and reader.notebook keeps its setting.
-function openThread(taskId) {
-  state.thread = taskId;
+// sheet: a taskId, or a draft { draft: p, isRegion } for a fresh Explain,
+// whose mark (p from pendingAnno) is saved only when its question is sent.
+function openThread(sheet) {
+  state.thread = sheet;
   if (state.notebookOpen) {
     state.notebookOpen = false;
     state.notebookBehind = true;
@@ -1581,10 +1587,16 @@ function openThread(taskId) {
   }
   renderThread();
   refreshDocOverlays(); // outline the mark
-  const t = store.get(taskId);
-  const a = t && store.get(t.data.annoId);
+  const a = threadAnno();
   // After the PDF has re-fitted to the smaller pane.
-  if (a && state.pdf) setTimeout(() => state.thread === taskId && state.pdf && state.pdf.showAnno(a), 300);
+  if (a && state.pdf) setTimeout(() => state.thread === sheet && state.pdf && state.pdf.showAnno(a), 300);
+}
+
+// The mark the open sheet is about (unsaved for a draft).
+function threadAnno() {
+  if (state.thread?.draft) return state.thread.draft.anno;
+  const t = state.thread && store.get(state.thread);
+  return t && store.get(t.data.annoId);
 }
 
 // A tap on a mark's chip opens its thread; on the mark itself, its actions.
@@ -1607,16 +1619,26 @@ function closeThread() {
 }
 
 // The sheet is redrawn only when its own thread changes, and then in place:
-// its scroll position and the composer node (text, caret, focus and so the
-// iOS keyboard) stay. threadFollow: a sent follow-up's answer is kept in view
-// while it streams, until the reader scrolls the sheet.
+// its scroll position and the composer (text, caret, focus and so the iOS
+// keyboard) stay. The composer node is built once per opening and never
+// replaced, not even when a draft's first question turns it into a thread.
+// threadFollow: a sent question's answer is kept in view while it streams,
+// until the sheet scrolls by any other hand (finger, wheel, keys, scrollbar).
 let threadKey = '';
 let threadFollow = false;
+let threadTop = 0; // the scrollTop the sheet last set itself
+
+function setThreadTop(v) {
+  const pane = $('#doc-thread');
+  pane.scrollTop = v;
+  threadTop = pane.scrollTop;
+}
 
 function renderThread() {
   const pane = $('#doc-thread');
-  const t = state.thread && store.get(state.thread);
-  const a = t && store.get(t.data.annoId);
+  const draft = state.thread?.draft && state.thread;
+  const t = !draft && state.thread && store.get(state.thread);
+  const a = threadAnno();
   if (!a) state.thread = null;
   pane.classList.toggle('hidden', !state.thread);
   $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
@@ -1625,53 +1647,110 @@ function renderThread() {
     threadKey = '';
     return;
   }
-  const key = JSON.stringify([t.id, t.updatedAt, a.updatedAt, explainState(t), asking.has(t.id), stops.has(t.id), stops.has(t.id + ':f'), unsentAsk.get(t.id)]);
+  const id = draft ? 'draft:' + a.id : t.id;
+  const other = t && otherAsk(t);
+  // other.interrupted turns with the clock (the timer below re-renders).
+  const key = JSON.stringify(draft ? [id] : [id, t.updatedAt, a.updatedAt, explainState(t), asking.has(t.id), other && other.interrupted, stops.has(t.id), stops.has(t.id + ':f'), unsentAsk.get(t.id)]);
   if (key === threadKey) return;
-  const wasAsking = JSON.parse(threadKey || '[]')[0] === t.id && JSON.parse(threadKey)[4];
+  const was = JSON.parse(threadKey || '[]');
+  const wasAsking = was[0] === id && was[4];
   threadKey = key;
-  const card = threadCard(t);
-  const old = pane.querySelector('.explain-card');
+  if (!pane.querySelector('.thread-composer')) buildThreadPane(pane);
+  const card = draft ? askCard(a) : threadCard(t);
+  const old = pane.querySelector('.thread-slot > .explain-card');
+  const form = pane.querySelector('.thread-composer');
 
-  if (!old || old.dataset.task !== t.id) {
-    pane.innerHTML = `<div class="thread-top">
-        <button class="thread-head" title="Show the passage"><span class="thread-page"></span> <span class="thread-quote"></span></button>
-        <button class="icon-btn thread-close" aria-label="Close the explanation" title="Close (Esc)">&times;</button>
-      </div>`;
-    pane.querySelector('.thread-head').addEventListener('click', () => {
-      const mark = state.thread && store.get(store.get(state.thread)?.data.annoId);
-      if (mark && state.pdf) state.pdf.showAnno(mark);
-    });
-    pane.querySelector('.thread-close').addEventListener('click', closeThread);
-    pane.appendChild(card);
+  if (!old || old.dataset.task !== id) {
+    pane.querySelector('.thread-slot').replaceChildren(card);
+    setThreadTop(0);
     threadFollow = false;
+    form.q.value = (t && unsentAsk.get(t.id)) || '';
   } else {
     const top = pane.scrollTop;
+    // Moved by hand since the sheet last set it, even if its scroll event has not fired yet.
+    if (Math.abs(top - threadTop) > 2) threadFollow = false;
     for (const sel of ['.explain-head', '.explain-body', '.followups', '.explain-foot']) old.querySelector(sel).replaceWith(card.querySelector(sel));
     old.querySelector('.thread-error')?.remove();
     const err = card.querySelector('.thread-error');
     if (err) old.querySelector('.explain-body').after(err);
     old.className = card.className;
-    const form = old.querySelector('.followup-form');
-    form.q.disabled = form.querySelector('button').disabled = card.querySelector('.followup-form input').disabled;
     // A sent question leaves the box; a failed or stopped one comes back to it.
     if (asking.has(t.id)) form.q.value = '';
     else if (!form.q.value && unsentAsk.has(t.id)) form.q.value = unsentAsk.get(t.id);
-    pane.scrollTop = top;
+    setThreadTop(top);
   }
+  // Nothing to follow up on yet, or an answer on its way (here or elsewhere).
+  const busy = !draft && (!t.data.explanation || explainState(t) === 'writing' || asking.has(t.id) || (other && !other.interrupted));
+  form.q.disabled = form.querySelector('button').disabled = !!busy;
+  form.q.placeholder = draft ? 'What do you want explained?' : 'Ask a follow-up question';
+  form.q.setAttribute('aria-label', form.q.placeholder);
+  form.querySelector('button').textContent = draft ? 'Explain' : 'Ask';
   pane.querySelector('.thread-page').textContent = 'p. ' + a.data.page;
   pane.querySelector('.thread-quote').textContent = a.data.type === 'region' ? 'Region' : '“' + snippet(a.data.quote, 120) + '”';
+  // Still inside the Explain tap, so iOS opens the keyboard.
+  if (draft) form.q.focus();
 
-  if (asking.has(t.id) && !wasAsking) threadFollow = true;
-  if (!asking.has(t.id)) threadFollow = false;
+  if (t && asking.has(t.id) && !wasAsking) threadFollow = true;
+  if (!t || !asking.has(t.id)) threadFollow = false;
   if (threadFollow) keepInThreadView(pane.querySelector('.followup:last-child'));
 }
 
-// Scrolls the sheet just enough to show the bottom of el.
+function buildThreadPane(pane) {
+  pane.innerHTML = `<div class="thread-top">
+      <button class="thread-head" title="Show the passage"><span class="thread-page"></span> <span class="thread-quote"></span></button>
+      <button class="icon-btn thread-close" aria-label="Close the explanation" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="thread-slot"></div>
+    <form class="thread-composer">
+      <input type="text" name="q" maxlength="2000" autocomplete="off" enterkeyhint="send">
+      <button class="btn btn-primary">Ask</button>
+    </form>`;
+  pane.querySelector('.thread-head').addEventListener('click', () => {
+    const mark = threadAnno();
+    if (mark && state.pdf) state.pdf.showAnno(mark);
+  });
+  pane.querySelector('.thread-close').addEventListener('click', closeThread);
+  const form = pane.querySelector('.thread-composer');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const sheet = state.thread;
+    const q = form.q.value.trim();
+    if (sheet?.draft) {
+      // The mark and its task are saved now, as one undo step; empty asks for all of it.
+      if (sheet.sending) return;
+      sheet.sending = true;
+      undoHistory.batch(ACTION_LABELS.explain, async () => createExplainTask(await commitAnno(sheet.draft), sheet.isRegion, q))
+        .catch(err => {
+          sheet.sending = false;
+          reportError('Explain failed', err);
+        });
+    } else if (sheet && q) {
+      askFollowUp(sheet, q);
+    }
+  });
+}
+
+// A fresh Explain: the passage, and the composer waiting for the question.
+function askCard(a) {
+  const el = document.createElement('article');
+  el.className = 'explain-card';
+  el.dataset.task = 'draft:' + a.id;
+  el.innerHTML = '<blockquote class="dialog-context"></blockquote><p class="muted">Ask what you want explained below, or send it empty to explain all of it.</p>';
+  el.querySelector('blockquote').textContent = a.data.type === 'region' ? `Region on p. ${a.data.page}` : snippet(a.data.quote, 300);
+  return el;
+}
+
+// Scrolls the sheet just enough to show the bottom of el above the composer.
 function keepInThreadView(el) {
   const pane = $('#doc-thread');
   if (!el || !pane.contains(el)) return;
-  const below = el.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom;
-  if (below > 0) pane.scrollTop += below + 8;
+  if (Math.abs(pane.scrollTop - threadTop) > 2) {
+    threadFollow = false;
+    return;
+  }
+  const floor = pane.querySelector('.thread-composer').getBoundingClientRect().top;
+  const below = el.getBoundingClientRect().bottom - Math.min(floor, pane.getBoundingClientRect().bottom);
+  if (below > 0) setThreadTop(pane.scrollTop + below + 8);
 }
 
 // The card in the sheet: the Study card, plus the states Study shows as a row.
@@ -1695,12 +1774,8 @@ function threadCard(t) {
     }
     body.after(err);
   }
-  if (!t.data.explanation) {
-    // Nothing to follow up on or act on yet; writing keeps its Stop.
-    const form = card.querySelector('.followup-form');
-    form.q.disabled = form.querySelector('button').disabled = true;
-    if (gen !== 'writing') card.querySelector('.explain-foot').hidden = true;
-  }
+  // Nothing to act on yet; writing keeps its Stop.
+  if (!t.data.explanation && gen !== 'writing') card.querySelector('.explain-foot').hidden = true;
   return card;
 }
 
@@ -1713,18 +1788,6 @@ function ensureRegionLatex(anno) {
     .then(img => equationToLatex(img))
     .then(latex => store.get(anno.id) && store.update(anno.id, { latex }))
     .catch(e => console.warn('Could not read the LaTeX of a region', e));
-}
-
-// Every explanation starts from the reader's own question about the part.
-// Returns the question ('' = explain all of it), or null when cancelled.
-function askWhatToExplain(context) {
-  return promptDialog('What do you want explained?', '', {
-    multiline: true,
-    enterSaves: true,
-    okLabel: 'Explain',
-    context,
-    placeholder: 'e.g. why does this step follow? (empty: explain the whole part)',
-  });
 }
 
 async function createExplainTask(anno, isRegion, question) {
@@ -1779,6 +1842,8 @@ setInterval(() => {
     const s = Math.round((Date.now() - +el.dataset.wait) / 1000);
     el.textContent = `Waiting for the model... ${s} s (you can keep reading meanwhile)`;
   }
+  // A pending answer or question going stale turns into Retry.
+  if (state.thread) renderThread();
 }, 1000);
 
 function showLiveText() {
@@ -1812,13 +1877,28 @@ function paperMaterial(anno) {
 }
 
 // Follow-up questions on an explanation. asking: the question being answered
-// in this tab. It is also stored on the task as data.asking = { q, at }: other
-// tabs and devices show it as in progress, and once older than
+// in this tab. It is also stored on the task as data.asking = { q, at, tab }:
+// other tabs and devices show it as in progress, and once older than
 // EXPLAIN_STALE_MS (like an explanation's pending) as interrupted with Retry.
+// This tab's own, cut off by a reload, is interrupted at once.
 // unsentAsk: a question whose answer failed, put back in the box to retry; a
 // failed Retry must keep doing that and clear data.asking.
 const asking = new Map(); // taskId -> question
 const unsentAsk = new Map(); // taskId -> question
+// shortcut: a duplicated tab copies sessionStorage and so this id, and sees the other tab's live question as interrupted; fine until that bites.
+const TAB_ID = (() => {
+  try {
+    return sessionStorage['reader.tab'] ||= newId();
+  } catch {
+    return newId();
+  }
+})();
+
+// data.asking not being answered in this tab, or null.
+function otherAsk(t) {
+  const s = !asking.has(t.id) && t.data.asking;
+  return s ? { q: s.q, interrupted: s.tab === TAB_ID || Date.now() - s.at > EXPLAIN_STALE_MS } : null;
+}
 
 async function askFollowUp(taskId, question) {
   const task = store.get(taskId);
@@ -1832,7 +1912,7 @@ async function askFollowUp(taskId, question) {
   renderStudy();
   renderThread();
   try {
-    await store.update(taskId, { asking: { q: question, at: Date.now() } });
+    await store.update(taskId, { asking: { q: question, at: Date.now(), tab: TAB_ID } });
     if (!anno) throw new Error('The marked passage was deleted');
     const answer = await answerFollowUp({
       docTitle: doc ? doc.data.title : '',
@@ -1919,7 +1999,7 @@ function promptDialog(title, value = '', opts = {}) {
       ${opts.multiline ? '<textarea rows="4"></textarea>' : '<input type="text">'}
       <div class="dialog-actions">
         <button value="cancel" class="btn btn-secondary">Cancel</button>
-        <button value="ok" class="btn btn-primary">${opts.okLabel || 'Save'}</button>
+        <button value="ok" class="btn btn-primary">Save</button>
       </div>
     </form>`;
   dlg.querySelector('h3').textContent = title;
@@ -1930,15 +2010,6 @@ function promptDialog(title, value = '', opts = {}) {
   field.maxLength = opts.maxLength || 5000;
   field.value = value;
   if (opts.placeholder) field.placeholder = opts.placeholder;
-  // Short fields (tasks, questions) save on Enter; Shift+Enter is a new line.
-  if (opts.enterSaves) {
-    field.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        dlg.close('ok');
-      }
-    });
-  }
   return new Promise(resolve => {
     dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? field.value.trim() : null);
     dlg.showModal();
@@ -2585,10 +2656,6 @@ function explanationCard(t, archived) {
   el.innerHTML = `<div class="explain-head"><h3></h3>${sourceLink(t)}</div>
     <div class="explain-body md-view"></div>
     <div class="followups"></div>
-    <form class="followup-form">
-      <input type="text" name="q" maxlength="2000" autocomplete="off" placeholder="Ask a follow-up question" aria-label="Ask a follow-up question">
-      <button class="btn btn-secondary">Ask</button>
-    </form>
     <div class="explain-foot">
       <button class="btn btn-primary" data-act="done">I understand it now</button>
       ${savedNote ? `<a class="chip" href="#note=${savedNote.id}">Saved as note</a>` : '<button class="btn btn-secondary" data-act="note">Save as note</button>'}
@@ -2600,9 +2667,8 @@ function explanationCard(t, archived) {
   el.querySelector('.explain-body').innerHTML = renderMarkdown(t.data.explanation || '', resolveLink);
   const thread = el.querySelector('.followups');
   const pending = asking.get(t.id);
-  const stored = !pending && t.data.asking;
-  const stale = !!stored && Date.now() - stored.at > EXPLAIN_STALE_MS;
-  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(stored ? [{ q: stored.q, interrupted: stale, elsewhere: !stale }] : [])]) {
+  const other = otherAsk(t);
+  for (const f of [...(t.data.followups || []), ...(pending ? [{ q: pending }] : []), ...(other ? [{ q: other.q, interrupted: other.interrupted, elsewhere: !other.interrupted }] : [])]) {
     const item = document.createElement('div');
     item.className = 'followup';
     item.innerHTML = '<p class="followup-q"></p><div class="md-view"></div>';
@@ -2628,14 +2694,6 @@ function explanationCard(t, archived) {
     }
     thread.appendChild(item);
   }
-  const askForm = el.querySelector('.followup-form');
-  askForm.q.value = unsentAsk.get(t.id) || '';
-  askForm.q.disabled = askForm.querySelector('button').disabled = !!pending || !!stored || explainState(t) === 'writing';
-  askForm.addEventListener('submit', e => {
-    e.preventDefault();
-    const q = askForm.q.value.trim();
-    if (q) askFollowUp(t.id, q);
-  });
   if (archived) {
     const done = el.querySelector('[data-act="done"]');
     done.dataset.act = 'reopen';
@@ -3094,6 +3152,10 @@ function wire() {
     if (acct.open && (!acct.contains(e.target) || e.target.closest('.account-pop button'))) acct.open = false;
   });
   for (const ev of ['wheel', 'touchmove']) $('#doc-thread').addEventListener(ev, () => { threadFollow = false; }, { passive: true });
+  // Keys and the scrollbar move it without either event: any scroll the sheet did not make.
+  $('#doc-thread').addEventListener('scroll', e => {
+    if (Math.abs(e.currentTarget.scrollTop - threadTop) > 2) threadFollow = false;
+  }, { passive: true });
   $('#toggle-notebook').addEventListener('click', () => {
     state.notebookOpen = !state.notebookOpen;
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');

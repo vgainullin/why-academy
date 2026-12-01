@@ -22,9 +22,18 @@ const DEFAULT_DISPLAY_NAME = 'Why Academy learner';
 
 export class PasskeyError extends Error {}
 
+// Hosts that share another host's passkeys (WebAuthn related origins): the
+// relying party is the main host, which lists these at /.well-known/webauthn.
+// Needs Chrome 128+ or Safari 18+; elsewhere, sign-in on the alias fails.
+export const RELATED_HOSTS = { 'why-reader.openrnd.dev': 'why-academy.gainullin.workers.dev' };
+
+export function relatedOrigins(hostname) {
+  return Object.keys(RELATED_HOSTS).filter(h => RELATED_HOSTS[h] === hostname).map(h => 'https://' + h);
+}
+
 function relyingParty(request) {
   const url = new URL(request.url);
-  return { rpID: url.hostname, origin: url.origin };
+  return { rpID: RELATED_HOSTS[url.hostname] || url.hostname, origin: url.origin };
 }
 
 export function cleanDisplayName(raw) {

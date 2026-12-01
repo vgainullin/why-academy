@@ -2,17 +2,22 @@ name = "why-academy"
 main = "index.js"
 compatibility_date = "2025-09-01"
 
+# The reader's own host (a Workers custom domain on the openrnd.dev zone);
+# the workers.dev address stays on.
+workers_dev = true
+routes = [{ pattern = "why-reader.openrnd.dev", custom_domain = true }]
+
 # scripts/build-site.mjs copies the public files (an allowlist) into dist/.
 # It runs before every deploy and on file changes during `wrangler dev`.
 [build]
 command = "node scripts/build-site.mjs"
 watch_dir = ["../index.html", "../lesson.html", "../playground.html", "../rootlock.html", "../reader.html", "../app.js", "../playground.js", "../rootlock.js", "../reader.js", "../style.css", "../rootlock.css", "../reader.css", "../lib", "../lessons"]
 
-# Only /api/* invokes the Worker; everything else is served straight from assets.
+# Only /api/*, / and /.well-known/webauthn invoke the Worker; everything else is served straight from assets.
 [assets]
 directory = "../dist"
 binding = "ASSETS"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/", "/.well-known/webauthn"]
 
 # D1: users, sessions, synced settings.
 # Run: wrangler d1 create why-academy

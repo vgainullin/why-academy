@@ -21,6 +21,21 @@
   --max-width: 1800px;
 }
 
+/* Dark theme (lib/theme.js sets data-theme). Only the reader is tuned for it. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111418;
+  --fg: #e5e7eb;
+  --accent: #3b82f6;
+  --accent-light: #1e3a5f;
+  --success: #4ade80;
+  --success-light: #14351f;
+  --error: #f87171;
+  --error-light: #450a0a;
+  --border: #2f353d;
+  --block-bg: #1b1f24;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: var(--bg);
@@ -1844,13 +1859,13 @@ main {
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fafafa;
+  background: var(--bg);
 }
 .settings-group label {
   display: block;
   font-size: 0.85rem;
   font-weight: 500;
-  color: #444;
+  color: var(--fg);
   margin-bottom: 10px;
 }
 .settings-group label:last-child {
@@ -1867,7 +1882,8 @@ main {
   border: 1px solid var(--border);
   border-radius: 4px;
   font-family: inherit;
-  background: #fff;
+  background: var(--block-bg);
+  color: var(--fg);
 }
 .settings-hint {
   font-size: 0.8rem;

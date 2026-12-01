@@ -1900,3 +1900,29 @@ main {
   gap: 8px;
   margin-top: 16px;
 }
+
+/* Sign in / create account dialog (lib/auth.js), on every page */
+.auth-dialog {
+  border: none;
+  border-radius: 12px;
+  padding: 18px;
+  width: min(420px, calc(100vw - 24px));
+  margin: auto;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+  background: var(--block-bg);
+  color: var(--fg);
+}
+.auth-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+.auth-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.auth-dialog h3 { margin: 0; }
+.auth-dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+/* 16px: iOS Safari zooms the page on focus of a smaller input */
+.auth-dialog input { font: inherit; font-size: 16px; padding: 8px 10px; border: 1px solid var(--border, #ccc); border-radius: 6px; }
+.auth-dialog .btn { min-height: 44px; }
+.auth-dialog [hidden] { display: none; }
+.auth-hint, .auth-status { margin: 0; font-size: 0.85rem; opacity: 0.75; }
+.auth-status { min-height: 1.2em; }
+.auth-status.error { color: var(--error); opacity: 1; }
+.auth-code { margin: 0; font-size: 2rem; font-family: monospace; letter-spacing: 0.1em; text-align: center; user-select: all; }

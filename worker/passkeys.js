@@ -109,7 +109,7 @@ export async function registrationOptions(request, db, { account, displayName })
 }
 
 // Returns the account the new passkey belongs to: { id, displayName }.
-export async function verifyRegistration(request, db, { account, credential }) {
+export async function verifyRegistration(request, db, { account, credential, displayName }) {
   const { rpID, origin } = relyingParty(request);
   const kind = account ? 'add' : 'register';
 
@@ -132,11 +132,13 @@ export async function verifyRegistration(request, db, { account, credential }) {
 
   const info = verification.registrationInfo;
   const now = Date.now();
+  // A new account's name may be typed after the options were issued.
+  const name = displayName === undefined ? challenge.display_name : cleanDisplayName(displayName);
   const statements = [];
   if (kind === 'register') {
     statements.push(
       db.prepare('INSERT INTO accounts (id, display_name, created_at, last_login_at) VALUES (?, ?, ?, ?)')
-        .bind(challenge.account_id, challenge.display_name, now, now),
+        .bind(challenge.account_id, name, now, now),
     );
   }
   statements.push(
@@ -157,7 +159,19 @@ export async function verifyRegistration(request, db, { account, credential }) {
   );
   await db.batch(statements);
 
-  return { id: challenge.account_id, displayName: challenge.display_name };
+  return { id: challenge.account_id, displayName: name };
+}
+
+// No passkey on this device (a Linux PC): the account starts with only this
+// browser's session. A passkey or a sign-in code can be added from it later.
+export async function createAccountWithoutPasskey(db, displayName) {
+  const account = { id: crypto.randomUUID(), displayName: cleanDisplayName(displayName) };
+  const now = Date.now();
+  await db
+    .prepare('INSERT INTO accounts (id, display_name, created_at, last_login_at) VALUES (?, ?, ?, ?)')
+    .bind(account.id, account.displayName, now, now)
+    .run();
+  return account;
 }
 
 // ── Sign-in ──

@@ -36,6 +36,7 @@ import {
   verifyAuthentication,
   deleteExpiredChallenges,
   createSignInCode,
+  createAccountWithoutPasskey,
   consumeSignInCode,
 } from './passkeys.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
@@ -94,6 +95,7 @@ export default {
       switch (route) {
         case 'POST /api/auth/register/options': return await handleRegisterOptions(request, env);
         case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
+        case 'POST /api/auth/register/nopasskey': return await handleRegisterNoPasskey(request, env);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
         case 'POST /api/auth/code': return await withSession(request, env, handleNewCode);
@@ -132,10 +134,13 @@ async function withSession(request, env, handler) {
   return response;
 }
 
-function publicUser(user, env) {
+async function publicUser(user, env) {
+  // hasPasskey false: the client warns before a sign-out that would lock the account out.
+  const passkey = await env.DB.prepare('SELECT 1 FROM passkeys WHERE account_id = ? LIMIT 1').bind(user.id).first();
   return {
     user: { id: user.id, displayName: user.displayName },
     isAllowlisted: isUserAllowed(user.id, env.ALLOWED_USERS),
+    hasPasskey: !!passkey,
   };
 }
 
@@ -150,7 +155,7 @@ async function signedIn(request, env, account) {
   // Signing in again replaces, rather than orphans, the current session.
   await destroySession(request, env.DB);
   const { cookie } = await createSession(env.DB, account.id);
-  return json(publicUser(account, env), 200, { 'Set-Cookie': cookie });
+  return json(await publicUser(account, env), 200, { 'Set-Cookie': cookie });
 }
 
 async function handleRegisterOptions(request, env) {
@@ -166,8 +171,16 @@ async function handleRegisterVerify(request, env) {
   if (limited) return limited;
   const { body, error } = await readJson(request, MAX_AUTH_BYTES);
   if (error) return error;
-  const account = await verifyRegistration(request, env.DB, { credential: body && body.credential });
+  const account = await verifyRegistration(request, env.DB, { credential: body && body.credential, displayName: body ? body.displayName : undefined });
   return signedIn(request, env, account);
+}
+
+async function handleRegisterNoPasskey(request, env) {
+  const limited = await rateLimitAuth(request, env);
+  if (limited) return limited;
+  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+  if (error) return error;
+  return signedIn(request, env, await createAccountWithoutPasskey(env.DB, body && body.displayName));
 }
 
 async function handleLoginOptions(request, env) {
@@ -218,7 +231,7 @@ async function handleLogout(request, env) {
 }
 
 async function handleMe(request, env, user) {
-  return json(publicUser(user, env));
+  return json(await publicUser(user, env));
 }
 
 // ── Settings ──

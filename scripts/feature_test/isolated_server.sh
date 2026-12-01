@@ -20,7 +20,7 @@ start_isolated_server() {
   mkdir -p "$dir/state"
   dir="$(cd "$dir" && pwd)" # _wrangler runs from $ROOT; --persist-to must not resolve there
   PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{console.log(s.address().port);s.close()})")
-  ORIGIN="http://localhost:$PORT"
+  ORIGIN="${SERVER_PROTOCOL:-http}://localhost:$PORT" # SERVER_PROTOCOL=https: self-signed, for WebKit (no Secure cookies over http)
 
   _wrangler d1 migrations apply why-academy --local --persist-to "$dir/state" > "$dir/setup.log" 2>&1
   TOKEN=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")
@@ -34,7 +34,7 @@ start_isolated_server() {
 
   # The seeded account is a trusted tester (bug reports); no GitHub token, so
   # filing stops before reaching GitHub.
-  _wrangler dev --port "$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
+  _wrangler dev --port "$PORT" --local-protocol "${SERVER_PROTOCOL:-http}" --local-upstream "localhost:$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     grep -q "Ready on" "$dir/server.log" && break
@@ -42,7 +42,7 @@ start_isolated_server() {
     sleep 1
   done
   grep -q "Ready on" "$dir/server.log" || { echo "Server not ready after 90s" >&2; tail -20 "$dir/server.log" >&2; return 1; }
-  curl -sf "$ORIGIN/api/me" -H "Cookie: __Host-wa_session=$TOKEN" > /dev/null \
+  curl -sfk "$ORIGIN/api/me" -H "Cookie: __Host-wa_session=$TOKEN" > /dev/null \
     || { echo "Seeded session does not work against $ORIGIN" >&2; return 1; }
 }
 

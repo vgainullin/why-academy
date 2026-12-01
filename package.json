@@ -15,6 +15,7 @@
     "deploy": "wrangler deploy -c worker/wrangler.toml",
     "test:e2e": "scripts/e2e_reader.sh",
     "test:layout": "scripts/e2e_layout.sh",
+    "test:auth": "scripts/e2e_auth.sh",
     "test:feature": "scripts/feature_test.sh"
   },
   "repository": {

@@ -1,14 +1,66 @@
 # Why Academy
 
-A free, open-source interactive learning platform that teaches STEM through a **derive-it-yourself** methodology. Students explore interactive simulations, perform stepwise algebraic derivations on a freeform handwriting canvas, estimate answers in scientific notation, implement numerical solutions in Python/NumPy, and explain concepts in their own words. 
+Why Academy is a reader for papers and textbook chapters that asks *why*. Open a PDF on your phone, iPad or laptop, select the line you don't follow, and ask for an explanation. The answer stays pinned to that passage, you can keep asking follow-up questions, and anything worth keeping becomes a flashcard or a note. Everything syncs to a passkey account and works offline.
 
-Verification is 100% deterministic using SymPy inside the browser. No AI grading, no paywall, near-zero server cost.
+**Use it:** [why-reader.openrnd.dev](https://why-reader.openrnd.dev)
 
-🚀 **Live Test Deployment:** [https://why-academy.gainullin.workers.dev/](https://why-academy.gainullin.workers.dev/)
+The rest of Why Academy (interactive derive-it-yourself lessons, a handwriting derivation playground and a quadratics game) is described [below](#more-in-why-academy).
 
 ---
 
-## Existing Functionality & Features
+## Using the reader
+
+The screenshots are from an iPhone; on an iPad or laptop the same tools sit in a wider layout with a side pane. With an Apple Pencil the pen writes and fingers scroll and select; on a phone, with no Pencil, a finger draws when a drawing tool is on.
+
+### 1. Sign in and add a paper
+
+Open the reader and tap **Create account** (a passkey: no email, no password). In Settings (⋯ menu), pick an AI backend: OpenRouter with your own API key, or your own endpoint (LM Studio, or Claude through the [bridge](#optional-claude-on-your-own-machine-as-the-ai-backend)). Then tap ☰ to open the library and **Add PDF**. The library also holds your notes, a search over papers, notes and highlights, and the **Study** entry.
+
+<img src="docs/reader/library.png" width="260" alt="Library with Study, papers and notes">
+
+### 2. Select a passage
+
+Tap a word and drag the handles; they snap to whole words, and a selection can run across pages. The bar that pops up offers **Highlight**, **Explain**, **Comment** and **Card**, plus highlight colours. For an equation or figure, use the **Region** tool and drag a box around it.
+
+<img src="docs/reader/selection.png" width="260" alt="A selected sentence with the Highlight, Explain, Comment and Card bar">
+
+### 3. Ask why
+
+**Explain** opens a sheet under the page with the passage quoted at the top. Type what you want explained ("why does it saturate?"), or send it empty to have the whole passage explained. The passage stays visible above the sheet and is marked on the page.
+
+<img src="docs/reader/explain-draft.png" width="260" alt="Explain sheet with the quoted passage and a question box">
+
+The explanation comes back as a one-sentence answer, the reasoning in plain terms, why it matters, and a check-yourself question, with equations typeset. Ask follow-up questions in the box at the bottom; the whole thread stays attached to the passage. Tap the mark's chip on the page later to reopen it.
+
+<img src="docs/reader/thread.png" width="260" alt="An explanation thread with a follow-up box">
+
+### 4. Keep what you learned
+
+**Card** turns the selection into a flashcard. Edit the front and back, or tap **Draft with AI**; equations in a region are read into LaTeX. A card can carry handwritten ink.
+
+<img src="docs/reader/card-dialog.png" width="260" alt="New card dialog with front, back and Draft with AI">
+
+**Marks** lists every highlight, comment, todo and explanation in the paper, filtered by kind (for example "Not clear yet"), and the notes that link to it. **Contents** jumps to sections, pages and bookmarks.
+
+<img src="docs/reader/marks.png" width="260" alt="Marks pane with a Not clear yet filter">
+
+**Notebook** opens a notes page beside the PDF. Notes are Markdown text blocks plus ink blocks. Link to another paper or note with `[[Title]]` and to an exact passage with `[[@mark]]`; ink converts to LaTeX on demand, and SymPy checks each step of a handwritten derivation.
+
+<img src="docs/reader/notebook.png" width="260" alt="Notebook under the PDF with text and ink blocks">
+
+### 5. Study
+
+**Study** (in the library) reviews the flashcards that are due, scheduled with FSRS, and lists the explanations you haven't finished reading. Mark one **I understand it now**, save it as a note, make a card from it, or have it explained again.
+
+<img src="docs/reader/study.png" width="260" alt="Study view with due cards and explanations to read">
+
+The ⋯ menu also has a dark theme (it follows the system until you choose), Settings and sign-out.
+
+---
+
+## More in Why Academy
+
+Why Academy began as a free, open-source platform that teaches STEM through a **derive-it-yourself** method: interactive simulations, stepwise derivations on a handwriting canvas, estimates in scientific notation, NumPy solutions and explanations in your own words. Verification is deterministic, using SymPy in the browser.
 
 ### 1. Interactive Lessons
 The platform features four fully implemented interactive lessons spanning physics, mathematics, and statistics:
@@ -32,10 +84,6 @@ The platform features four fully implemented interactive lessons spanning physic
 ### 3. ROOTLOCK
 *   *Path:* `rootlock.html`
 *   *Concept:* A keyboard-first, endless quadratic puzzle game. Players discover roots through sum-and-product locks, encoded monic quadratics, signed and repeated roots, and discriminant classification.
-
-### 4. Reader
-*   *Path:* `reader.html`
-*   *Concept:* A PDF reader for papers and textbook chapters, built for iPad and Apple Pencil (the pen writes, fingers scroll and select). Select text or drag a region to highlight, comment, make a flashcard (equations are read into LaTeX by the vision model), queue an "explain this" follow-up, add a todo, or collect a question for journal club. Notes are Markdown plus Pencil ink blocks, linked across papers with `[[Title]]` and to exact passages with `[[@mark]]`; ink converts to LaTeX on demand and SymPy checks each derivation step. The Study view reviews due cards (FSRS) and the explanations waiting to be read. On a phone the tools sit under the thumb and, with no Pencil, a finger draws; to select, tap a word and drag the handles, which snap to whole words. A dark theme (the ⋯ menu) follows the system setting until you choose. Everything syncs to your passkey account and works offline.
 
 ---
 

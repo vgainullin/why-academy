@@ -8,6 +8,7 @@
 //   task  a todo, an "explain this" follow-up, a derivation, or a question
 //         for journal club
 //   note  Markdown + ink blocks, linked with [[Title]] and [[@anno]]
+//   derivation  steps from tagged equations to another (lib/vault/derivation.js)
 // Routes: #doc=<id>[&p=<page>], #note=<id>, #study
 
 import { VaultStore } from './lib/vault/store.js';
@@ -28,6 +29,7 @@ import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
 import { explainPassage, answerFollowUp, equationToLatex, draftCard, friendlyError } from './lib/vault/ai.js';
+import { equationLabel, labelBand, eqName, eqRef, refreshEq, newDerivation, cleanStepLatex, moveStep } from './lib/vault/derivation.js';
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
@@ -80,6 +82,7 @@ const state = {
   panelOpen: localStorage.getItem('reader.panel') === '1' && !NARROW.matches,
   notebookOpen: localStorage.getItem('reader.notebook') === '1',
   thread: null, // explain task whose thread sheet is open
+  derive: null, // derivation whose sheet is open (shares the thread's slot)
   notebookBehind: false, // the notebook was open when the sheet took its place
   target: null, // current action target: { kind: 'selection'|'region'|'anno', ... }
   review: null, // { queue: [ids], index, revealed, done }
@@ -873,6 +876,8 @@ function closeDoc() {
   sideEditor.close();
   state.thread = null;
   renderThread();
+  state.derive = null;
+  renderDerivation();
   if (state.notebookBehind) state.notebookOpen = true;
   state.notebookBehind = false;
   if (state.pdf) state.pdf.destroy();
@@ -1016,7 +1021,7 @@ function explainChip(anno, linked) {
 
 function refreshDocOverlays() {
   if (!state.pdf) return;
-  const openAnno = threadAnno()?.id;
+  const openAnno = threadAnno()?.id || derivationTarget()?.id;
   const byAnno = itemsByAnno();
   const annos = store.forDoc(state.docId, 'anno').map(a => {
     const linked = byAnno.get(a.id) || [];
@@ -1028,8 +1033,10 @@ function refreshDocOverlays() {
       : 'Explain: ' + snippet(it.data.text.replace(/^Explain:\s*/, ''), 60)));
     let marker = labels.map(l => l[0]).join('');
     if (a.data.status === 'unclear' && !chip) marker = '?' + marker;
-    // Regions have no text to tap: a small tag shows they are marks.
-    if (!marker && a.data.type === 'region') marker = 'Eq';
+    // Regions have no text to tap: a small tag shows they are marks, with the
+    // paper's number when the equation is tagged.
+    if (a.data.type === 'region' && a.data.label) marker = a.data.label + marker;
+    else if (!marker && a.data.type === 'region') marker = 'Eq';
     const markerTitle = [
       a.data.status === 'unclear' ? 'Not understood yet' : a.data.status === 'understood' ? 'Understood' : '',
       ...details,
@@ -1229,7 +1236,7 @@ async function ensurePaperNotebook(docId) {
 async function applyNotebook() {
   const pane = $('#doc-notebook');
   pane.classList.toggle('hidden', !state.notebookOpen);
-  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
+  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread && !state.derive);
   $('#toggle-notebook').classList.toggle('active', state.notebookOpen);
   $('#toggle-notebook').setAttribute('aria-pressed', String(state.notebookOpen));
   if (!state.docId) return;
@@ -1345,12 +1352,14 @@ function rangeTarget(range, text) {
 
 const ACTIONS = {
   selection: ['highlight', 'explain', 'comment', 'card'],
-  region: ['explain', 'comment', 'eqcard'],
+  region: ['explain', 'derive', 'comment', 'eqcard', 'label'],
   anno: ['thread', 'explain', 'comment', 'card', 'delete'],
 };
+// A saved region keeps the equation card it had when new.
+const SAVED_REGION_ACTIONS = ['thread', 'explain', 'derive', 'comment', 'eqcard', 'label', 'delete'];
 const ACTION_LABELS = {
   highlight: 'Highlight', comment: 'Comment', card: 'Card', explain: 'Explain', eqcard: 'Equation card',
-  delete: 'Delete', thread: 'Explanation',
+  delete: 'Delete', thread: 'Explanation', derive: 'Derive', label: 'Number', usefrom: 'Use in derivation',
 };
 
 function showActions(target) {
@@ -1360,12 +1369,16 @@ function showActions(target) {
   if (target.kind === 'anno') {
     const head = document.createElement('div');
     head.className = 'action-head';
-    head.textContent = target.anno.data.type === 'region' ? `Region, p. ${target.anno.data.page}` : '“' + snippet(target.anno.data.quote, 80) + '”';
+    head.textContent = target.anno.data.type === 'region'
+      ? (target.anno.data.label ? `Eq. ${target.anno.data.label}, p. ${target.anno.data.page}` : `Region, p. ${target.anno.data.page}`)
+      : '“' + snippet(target.anno.data.quote, 80) + '”';
     bar.appendChild(head);
   }
-  // A saved region keeps the equation card it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
-  for (const act of isSavedRegion ? ['thread', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
+  let acts = isSavedRegion ? SAVED_REGION_ACTIONS : ACTIONS[target.kind];
+  // With a derivation open, an equation goes into it in one tap.
+  if (target.kind === 'region' || isSavedRegion) acts = derivationAccepts(target) ? ['usefrom', ...acts] : acts;
+  for (const act of acts) {
     // One thread per mark: Explanation opens it, so a mark has one or the other.
     if (target.kind === 'anno' && act === (threadFor(target.anno.id) ? 'explain' : 'thread')) continue;
     const b = document.createElement('button');
@@ -1487,9 +1500,18 @@ function pendingAnno(target) {
         ...(target.more ? { more: target.more } : {}),
         quote: target.quote || '',
         color: type === 'region' ? '#2563eb' : state.tool.hlColor,
+        ...(type === 'region' ? regionLabel(target.page, target.rects[0]) : {}),
       },
     },
   };
+}
+
+// The paper's number for an equation in a region, read off the text layer
+// out to the right margin: { label } or nothing.
+function regionLabel(page, rect) {
+  if (!state.pdf) return {};
+  const label = equationLabel(state.pdf.textIn(page, labelBand(rect)));
+  return label ? { label } : {};
 }
 
 // Intersection over union of two [x, y, w, h] rects.
@@ -1562,6 +1584,22 @@ async function runActionNow(act) {
     // A region dragged over a marked one reuses that mark and so its thread.
     const t = p.saved && threadFor(p.anno.id);
     openThread(t ? t.id : { draft: p, isRegion });
+  } else if (act === 'label') {
+    const cur = p.anno.data.label || regionLabel(p.anno.data.page, p.anno.data.rects[0]).label || '';
+    const text = await promptDialog('Equation number', cur, { placeholder: '(12)', maxLength: 32 });
+    if (text === null) return;
+    const label = !text ? '' : /^\(.*\)$/.test(text) ? text : `(${text})`;
+    await commitAnno(p, { label: label || undefined });
+  } else if (act === 'derive') {
+    const anno = await commitAnno(p);
+    ensureRegionLatex(anno);
+    const open = derivationsFor(anno.id)[0];
+    openDerivation(open ? open.id : (await trackedCreate('derivation', newDerivation(anno.data.docId, anno))).id);
+  } else if (act === 'usefrom') {
+    const anno = await commitAnno(p);
+    ensureRegionLatex(anno);
+    const d = store.get(state.derive);
+    if (d) await trackedUpdate(d.id, { from: [...d.data.from, eqRef(anno)] });
   }
 }
 
@@ -1579,6 +1617,11 @@ function threadFor(annoId) {
 // sheet: a taskId, or a draft { draft: p, isRegion } for a fresh Explain,
 // whose mark (p from pendingAnno) is saved only when its question is sent.
 function openThread(sheet) {
+  // The derivation sheet gives up the slot; the notebook stays aside.
+  if (state.derive) {
+    state.derive = null;
+    renderDerivation();
+  }
   state.thread = sheet;
   if (state.notebookOpen) {
     state.notebookOpen = false;
@@ -1641,7 +1684,7 @@ function renderThread() {
   const a = threadAnno();
   if (!a) state.thread = null;
   pane.classList.toggle('hidden', !state.thread);
-  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread);
+  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread && !state.derive);
   if (!state.thread) {
     pane.innerHTML = '';
     threadKey = '';
@@ -1777,6 +1820,335 @@ function threadCard(t) {
   // Nothing to act on yet; writing keeps its Stop.
   if (!t.data.explanation && gen !== 'writing') card.querySelector('.explain-foot').hidden = true;
   return card;
+}
+
+// ── Derivations ──
+//
+// A derivation sheet works out a tagged equation from others, one step per
+// row. It takes the explanation thread's slot beside or under the PDF; one of
+// the two is open at a time, and the notebook steps aside for either.
+
+function derivationsFor(annoId) {
+  return store.all('derivation')
+    .filter(d => d.data.target.annoId === annoId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// The tag the open sheet derives, if it is still there.
+function derivationTarget() {
+  const d = state.derive && store.get(state.derive);
+  return d && d.data.target.annoId ? store.get(d.data.target.annoId) : null;
+}
+
+// An equation can go into the open derivation if it is on its paper and not in it yet.
+function derivationAccepts(target) {
+  const d = state.derive && store.get(state.derive);
+  if (!d || d.data.docId !== state.docId) return false;
+  const id = target.kind === 'anno' ? target.anno.id : null;
+  return !id || (d.data.target.annoId !== id && !d.data.from.some(e => e.annoId === id));
+}
+
+function openDerivation(id) {
+  // The thread gives up the slot; the notebook stays aside.
+  if (state.thread) {
+    state.thread = null;
+    renderThread();
+  }
+  state.derive = id;
+  if (state.notebookOpen) {
+    state.notebookOpen = false;
+    state.notebookBehind = true;
+    applyNotebook().catch(e => reportError('Notebook failed', e));
+  }
+  deriveEditing = deriveOpenStep = null;
+  renderDerivation();
+  refreshDocOverlays();
+  const a = derivationTarget();
+  if (a && state.pdf) setTimeout(() => state.derive === id && state.pdf && state.pdf.showAnno(a), 300);
+}
+
+function closeDerivation() {
+  state.derive = null;
+  renderDerivation();
+  refreshDocOverlays();
+  if (state.notebookBehind && !state.thread) {
+    state.notebookBehind = false;
+    state.notebookOpen = true;
+    applyNotebook().catch(e => reportError('Notebook failed', e));
+  }
+}
+
+let deriveKey = '';
+let deriveEditing = null; // id of the step loaded into the composer
+let deriveOpenStep = null; // id of the step whose tools show (a tap on it)
+
+// The sheet's body is rebuilt only when the derivation or its tags change.
+// The composer is built once per opening, so typing (and the iOS keyboard)
+// survives syncs and re-renders.
+function renderDerivation() {
+  const pane = $('#doc-derive');
+  const d = state.derive && store.get(state.derive);
+  if (state.derive && !d) state.derive = null;
+  pane.classList.toggle('hidden', !d);
+  $('#split-handle').classList.toggle('hidden', !state.notebookOpen && !state.thread && !d);
+  if (!d) {
+    pane.innerHTML = '';
+    deriveKey = '';
+    return;
+  }
+  catchUpEquations(d);
+  const tags = [d.data.target, ...d.data.from].map(e => e.annoId && store.get(e.annoId));
+  const others = store.forDoc(d.data.docId, 'anno').filter(a => a.data.type === 'region');
+  const key = JSON.stringify([d.id, d.updatedAt, deriveEditing, deriveOpenStep, tags.map(a => a && a.updatedAt), others.length]);
+  if (key === deriveKey) return;
+  const fresh = !pane.querySelector('.derive-composer');
+  deriveKey = key;
+  if (fresh) buildDerivePane(pane);
+  pane.querySelector('.derive-name').textContent = d.data.title;
+  pane.querySelector('.derive-slot').replaceChildren(derivationBody(d, others));
+  const form = pane.querySelector('.derive-composer');
+  form.querySelector('button[type=submit]').textContent = deriveEditing ? 'Save step' : 'Add step';
+  form.querySelector('[data-cancel]').hidden = !deriveEditing;
+  form.classList.toggle('editing', !!deriveEditing);
+  if (fresh) pane.scrollTop = 0;
+}
+
+// Copies of equations follow their tags: a LaTeX read later, a renumbering.
+function catchUpEquations(d) {
+  const target = refreshEq(d.data.target, store.get(d.data.target.annoId));
+  let changed = !!target;
+  const from = d.data.from.map(e => {
+    const next = refreshEq(e, store.get(e.annoId));
+    if (next) changed = true;
+    return next || e;
+  });
+  if (changed) store.update(d.id, { target: target || d.data.target, from }).catch(e => console.warn('Could not refresh equations', e));
+}
+
+function mathHtml(latex) {
+  return renderMarkdown('$$' + latex + '$$', resolveLink);
+}
+
+function buildDerivePane(pane) {
+  pane.innerHTML = `<div class="thread-top">
+      <button class="thread-head derive-head" title="Rename"><span class="thread-page">Derivation</span> <span class="derive-name thread-quote"></span></button>
+      <button class="icon-btn thread-close" aria-label="Close the derivation" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="derive-slot"></div>
+    <form class="derive-composer">
+      <div class="derive-preview md-view" aria-live="polite"></div>
+      <div class="derive-composer-row">
+        <textarea name="latex" rows="1" maxlength="5000" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"
+          placeholder="Next step, in LaTeX" aria-label="Next step in LaTeX"></textarea>
+        <button type="submit" class="btn btn-primary">Add step</button>
+      </div>
+      <div class="derive-composer-more">
+        <input type="text" name="note" maxlength="5000" autocomplete="off" placeholder="Why it follows (optional)" aria-label="Why it follows">
+        <button type="button" class="btn btn-secondary" data-cancel hidden>Cancel</button>
+      </div>
+    </form>`;
+  pane.querySelector('.thread-close').addEventListener('click', closeDerivation);
+  pane.querySelector('.derive-head').addEventListener('click', async () => {
+    const d = store.get(state.derive);
+    if (!d) return;
+    const title = await promptDialog('Derivation title', d.data.title, { maxLength: 300 });
+    if (title) trackedUpdate(d.id, { title }).catch(e => reportError('Rename failed', e));
+  });
+  const form = pane.querySelector('.derive-composer');
+  const preview = form.querySelector('.derive-preview');
+  const showPreview = () => {
+    const tex = cleanStepLatex(form.latex.value);
+    preview.innerHTML = tex ? mathHtml(tex) : '';
+  };
+  form.latex.addEventListener('input', showPreview);
+  // Enter adds the step; Shift+Enter is a new line.
+  form.latex.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  form.querySelector('[data-cancel]').addEventListener('click', () => {
+    deriveEditing = null;
+    form.reset();
+    showPreview();
+    renderDerivation();
+  });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const d = store.get(state.derive);
+    const latex = cleanStepLatex(form.latex.value);
+    if (!d || !latex) return;
+    const note = form.note.value.trim() || undefined;
+    const added = !deriveEditing;
+    const steps = added
+      ? [...d.data.steps, { id: newId(), latex, note, by: 'me' }]
+      : d.data.steps.map(s => (s.id === deriveEditing ? { ...s, latex, note } : s));
+    deriveEditing = null;
+    form.reset();
+    showPreview();
+    trackedUpdate(d.id, { steps })
+      .then(() => {
+        // A new step shows just above the composer, once the sheet has redrawn.
+        if (added) requestAnimationFrame(() => requestAnimationFrame(() => {
+          const pane = $('#doc-derive');
+          pane.scrollTop = pane.scrollHeight;
+        }));
+      })
+      .catch(err => reportError('Saving the step failed', err));
+  });
+}
+
+function equationRow(eq, role, onRemove) {
+  const a = eq.annoId && store.get(eq.annoId);
+  const row = document.createElement('div');
+  row.className = 'derive-eq';
+  const show = document.createElement('button');
+  show.className = 'derive-eq-show';
+  show.title = a ? 'Show it in the paper' : 'Its mark was deleted';
+  show.disabled = !a;
+  show.innerHTML = `<span class="derive-eq-name"></span><span class="derive-eq-math"></span>`;
+  show.querySelector('.derive-eq-name').textContent = eqName(eq, a && a.data.page);
+  const math = show.querySelector('.derive-eq-math');
+  if (eq.latex) math.innerHTML = mathHtml(eq.latex);
+  else if (a && state.pdf && a.data.docId === state.docId) {
+    math.textContent = 'Reading the equation...';
+    state.pdf.regionImage(a.data.page, a.data.rects[0], 600).then(src => {
+      const img = document.createElement('img');
+      img.className = 'mark-region';
+      img.alt = eqName(eq, a.data.page);
+      img.src = src;
+      math.replaceChildren(img);
+    }).catch(() => {});
+  } else math.textContent = 'No LaTeX yet';
+  show.addEventListener('click', () => {
+    if (!a) return;
+    if (NARROW.matches && state.panelOpen) setPanel(false);
+    state.pdf.showAnno(a);
+  });
+  row.appendChild(show);
+  if (onRemove) {
+    const x = document.createElement('button');
+    x.className = 'icon-btn';
+    x.textContent = '×';
+    x.setAttribute('aria-label', 'Remove ' + eqName(eq) + ' from the starting equations');
+    x.addEventListener('click', onRemove);
+    row.appendChild(x);
+  }
+  row.dataset.role = role;
+  return row;
+}
+
+function derivationBody(d, regions) {
+  const el = document.createElement('div');
+  el.className = 'derive-body';
+  const update = patch => trackedUpdate(d.id, patch).catch(e => reportError('Saving the derivation failed', e));
+
+  const target = document.createElement('section');
+  target.innerHTML = '<h4 class="derive-label">Derive</h4>';
+  target.appendChild(equationRow(d.data.target, 'target'));
+  target.appendChild(derivationFoot(d, update));
+  el.appendChild(target);
+
+  const from = document.createElement('section');
+  from.innerHTML = '<h4 class="derive-label">From</h4>';
+  d.data.from.forEach((eq, i) => from.appendChild(equationRow(eq, 'from', () => update({ from: d.data.from.filter((_, j) => j !== i) }))));
+  const used = new Set([d.data.target.annoId, ...d.data.from.map(e => e.annoId)]);
+  const choices = regions.filter(a => !used.has(a.id))
+    .sort((a, b) => a.data.page - b.data.page || a.data.rects[0][1] - b.data.rects[0][1]);
+  if (choices.length) {
+    const pick = document.createElement('select');
+    pick.className = 'derive-pick';
+    pick.setAttribute('aria-label', 'Add a starting equation');
+    pick.innerHTML = '<option value="">Add an equation from the paper...</option>';
+    for (const a of choices) {
+      const o = document.createElement('option');
+      o.value = a.id;
+      o.textContent = eqName(a.data, a.data.page) + (a.data.label ? `, p. ${a.data.page}` : '') + (a.data.latex ? ': ' + snippet(a.data.latex, 40) : '');
+      pick.appendChild(o);
+    }
+    pick.addEventListener('change', () => {
+      const a = store.get(pick.value);
+      if (a) update({ from: [...d.data.from, eqRef(a)] });
+    });
+    from.appendChild(pick);
+  }
+  const hint = document.createElement('p');
+  hint.className = 'muted derive-hint';
+  hint.textContent = 'Or mark an equation on the page with the Region tool and tap "Use in derivation".';
+  from.appendChild(hint);
+  el.appendChild(from);
+
+  const steps = document.createElement('section');
+  steps.innerHTML = `<h4 class="derive-label">Steps <span class="muted">${d.data.steps.length}</span></h4>`;
+  const list = document.createElement('ol');
+  list.className = 'derive-steps';
+  d.data.steps.forEach((s, i) => {
+    const li = document.createElement('li');
+    li.className = 'derive-step' + (s.id === deriveEditing ? ' editing' : '') + (s.id === deriveOpenStep ? ' open' : '');
+    li.dataset.step = s.id;
+    li.innerHTML = `<div class="derive-step-math"></div><div class="derive-step-note"></div>
+      <div class="derive-step-tools">
+        <button class="btn-small" data-act="up" aria-label="Move step ${i + 1} up" ${i === 0 ? 'disabled' : ''}>&uarr;</button>
+        <button class="btn-small" data-act="down" aria-label="Move step ${i + 1} down" ${i === d.data.steps.length - 1 ? 'disabled' : ''}>&darr;</button>
+        <button class="btn-small" data-act="edit">Edit</button>
+        <button class="btn-small danger" data-act="del" aria-label="Delete step ${i + 1}">Delete</button>
+      </div>`;
+    li.querySelector('.derive-step-math').innerHTML = mathHtml(s.latex);
+    // A tap on a step shows its tools; they stay out of the way otherwise.
+    li.querySelector('.derive-step-math').addEventListener('click', () => {
+      deriveOpenStep = deriveOpenStep === s.id ? null : s.id;
+      renderDerivation();
+    });
+    const note = li.querySelector('.derive-step-note');
+    if (s.note) note.textContent = s.note;
+    else note.remove();
+    li.querySelector('[data-act="up"]').addEventListener('click', () => update({ steps: moveStep(d.data.steps, i, -1) }));
+    li.querySelector('[data-act="down"]').addEventListener('click', () => update({ steps: moveStep(d.data.steps, i, 1) }));
+    li.querySelector('[data-act="del"]').addEventListener('click', () => {
+      if (deriveEditing === s.id) deriveEditing = null;
+      update({ steps: d.data.steps.filter(x => x.id !== s.id) });
+    });
+    li.querySelector('[data-act="edit"]').addEventListener('click', () => {
+      const form = $('#doc-derive .derive-composer');
+      deriveEditing = s.id;
+      form.latex.value = s.latex;
+      form.note.value = s.note || '';
+      form.latex.dispatchEvent(new Event('input'));
+      form.latex.focus();
+      renderDerivation();
+    });
+    list.appendChild(li);
+  });
+  steps.appendChild(list);
+  if (!d.data.steps.length) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'Write each step below in LaTeX. Tap a step to move, edit or delete it.';
+    steps.appendChild(p);
+  }
+  el.appendChild(steps);
+
+  return el;
+}
+
+function derivationFoot(d, update) {
+  const foot = document.createElement('div');
+  foot.className = 'derive-foot';
+  const done = document.createElement('button');
+  done.className = 'btn-small';
+  done.textContent = d.data.status === 'done' ? 'Reopen' : 'Mark done';
+  done.addEventListener('click', () => update({ status: d.data.status === 'done' ? 'open' : 'done' }));
+  const del = document.createElement('button');
+  del.className = 'btn-small danger';
+  del.textContent = 'Delete derivation';
+  del.addEventListener('click', async () => {
+    await trackedRemove(d.id);
+    closeDerivation();
+    toast('Derivation deleted', false, { label: 'Undo', run: undo });
+  });
+  foot.append(done, del);
+  return foot;
 }
 
 // A region you work with (pin, rate, explain) gets its LaTeX read in the
@@ -2453,9 +2825,11 @@ function renderDocPanel(panel) {
   const linked = store.all().filter(it => (it.kind === 'card' || it.kind === 'task') && it.data.docId === docId);
   const idx = linkIndex();
   const noteIds = notesForDoc(idx, store.all(), docId);
+  const derivations = store.forDoc(docId, 'derivation').sort((a, b) => b.updatedAt - a.updatedAt);
 
   panel.innerHTML = `
     <section><h3>Linked notes</h3><div class="panel-notes"></div></section>
+    ${derivations.length ? '<section><h3>Derivations</h3><ul class="derive-list"></ul></section>' : ''}
     <section>
       <h3>Marks <span class="muted">${all.length}</span></h3>
       <div class="mark-filter" role="group" aria-label="Filter marks">
@@ -2480,6 +2854,22 @@ function renderDocPanel(panel) {
     a.href = '#note=' + id;
     a.textContent = noteTitle(n);
     notesBox.appendChild(a);
+  }
+
+  for (const d of derivations) {
+    const li = document.createElement('li');
+    li.className = 'derive-row' + (d.id === state.derive ? ' current' : '');
+    const b = document.createElement('button');
+    b.innerHTML = '<span class="derive-row-title"></span> <span class="muted"></span>';
+    b.querySelector('.derive-row-title').textContent = d.data.title;
+    const n = d.data.steps.length;
+    b.querySelector('.muted').textContent = `${n} step${n === 1 ? '' : 's'}${d.data.status === 'done' ? ', done' : ''}`;
+    b.addEventListener('click', () => {
+      if (NARROW.matches) setPanel(false);
+      openDerivation(d.id);
+    });
+    li.appendChild(b);
+    panel.querySelector('.derive-list').appendChild(li);
   }
 
   const list = panel.querySelector('.mark-list');
@@ -2904,6 +3294,7 @@ store.addEventListener('change', e => {
     if (state.view === 'doc') {
       refreshDocOverlays();
       renderThread();
+      renderDerivation();
       if (state.panelMode !== 'contents') renderPanel();
       if (!$('#doc-notebook').contains(document.activeElement)) sideEditor.refreshFromStore();
     } else if (state.view === 'note') {
@@ -3161,6 +3552,7 @@ function wire() {
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');
     if (state.notebookOpen && CRAMPED.matches) setSidebar(false);
     if (state.notebookOpen && state.thread) closeThread();
+    if (state.notebookOpen && state.derive) closeDerivation();
     applyNotebook().catch(e => reportError('Notebook failed', e));
   });
 
@@ -3288,6 +3680,7 @@ function wire() {
       if (state.target) hideActions();
       else if (state.panelOpen && NARROW.matches) setPanel(false);
       else if (state.thread) closeThread();
+      else if (state.derive) closeDerivation();
     }
   });
 

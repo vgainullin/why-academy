@@ -303,7 +303,9 @@ try {
   const inkBefore = (await page.evaluate(() => __wa.serverItems('ink'))).length;
   await page.evaluate(() => __wa.penTap(2, 0.5, 0.33));
   await page.waitForSelector('#action-bar:not(.hidden)');
-  check('pencil tap opens a saved region', (await page.textContent('#action-bar .action-head')).startsWith('Region'));
+  // The fixture prints numbers beside its equations, so the region is tagged with one.
+  const regionHead = await page.textContent('#action-bar .action-head');
+  check('pencil tap opens a saved region, named by its equation number', /^Eq\. \(\d\), p\. 2$/.test(regionHead), regionHead);
   check('a region unzips the page under it (#18)', await page.evaluate(() => {
     const band = document.querySelector('.zip-band'), lower = document.querySelector('.zip-lower');
     return !!band && band.contains(document.querySelector('#action-bar')) && Math.abs(lower.getBoundingClientRect().top - band.getBoundingClientRect().bottom) <= 1;
@@ -313,6 +315,50 @@ try {
   await page.evaluate(() => __wa.penTap(2, 0.5, 0.9));
   check('pencil tap away closes the menu', await page.evaluate(() => document.querySelector('#action-bar').classList.contains('hidden')));
   check('...and zips the page closed', await page.evaluate(() => !document.querySelector('.zip-band') && !document.querySelector('.pdf-page[data-page="2"]').style.marginBottom && document.querySelector('#action-bar').parentNode === document.body));
+  await page.click('.tool[data-tool="select"]');
+
+  // Derivation from a tagged equation: target, a starting equation, a typed step
+  await page.click('.tool[data-tool="region"]');
+  await page.evaluate(() => __wa.dragOnPage(2, 0.12, 0.3, 0.9, 0.36));
+  await page.waitForSelector('#action-bar:not(.hidden)');
+  await clickAction(page, 'Derive');
+  await page.waitForSelector('#doc-derive:not(.hidden) .derive-composer');
+  check('Derive opens the derivation sheet on the tagged equation',
+    /^Derive Eq\. \(\d\)$/.test(await page.textContent('#doc-derive .derive-name')), await page.textContent('#doc-derive .derive-name'));
+  check('the derived equation is outlined on the page', await page.evaluate(() => !!document.querySelector('.anno-mark.anno-region.anno-open')));
+  check('a tagged equation shows its number in the margin', await page.evaluate(() => [...document.querySelectorAll('.anno-marker')].some(m => /^\(\d\)/.test(m.textContent))));
+  // Another numbered equation on the page, marked while the sheet is open, goes in with one tap.
+  const otherEq = await page.evaluate(target => {
+    const pageEl = document.querySelector('.pdf-page[data-page="2"]');
+    const box = pageEl.getBoundingClientRect();
+    const span = [...pageEl.querySelectorAll('.textLayer span')].find(s => /^\(\d\)$/.test(s.textContent.trim()) && s.textContent.trim() !== target);
+    if (!span) return null;
+    const r = span.getBoundingClientRect();
+    span.scrollIntoView({ block: 'center' });
+    return { y0: (r.top - box.top) / box.height - 0.01, y1: (r.bottom - box.top) / box.height + 0.01 };
+  }, (await page.textContent('#doc-derive .derive-name')).replace('Derive Eq. ', ''));
+  if (otherEq) {
+    await wait(300);
+    await page.evaluate(({ y0, y1 }) => __wa.dragOnPage(2, 0.12, y0, 0.97, y1), otherEq);
+    await page.waitForSelector('#action-bar:not(.hidden)');
+    await clickAction(page, 'Use in derivation');
+  }
+  await page.waitForSelector('#doc-derive .derive-eq[data-role="from"]', { timeout: 5000 }).catch(() => {});
+  check('a marked equation goes into the open derivation in one tap', (await page.locator('#doc-derive .derive-eq[data-role="from"]').count()) === 1, JSON.stringify(otherEq));
+  await page.fill('#doc-derive textarea[name="latex"]', '$$\\operatorname{Var}(q \\cdot k) = d_k$$');
+  check('the step previews as math while typed', await page.evaluate(() => !!document.querySelector('#doc-derive .derive-preview .katex')));
+  await page.press('#doc-derive textarea[name="latex"]', 'Enter');
+  await page.waitForSelector('#doc-derive .derive-step');
+  check('Enter adds the step, typeset', await page.evaluate(() => !!document.querySelector('#doc-derive .derive-step .katex')
+    && document.querySelector('#doc-derive textarea[name="latex"]').value === ''));
+  await wait(2500);
+  const deriv = (await page.evaluate(() => __wa.serverItems('derivation'))).filter(d => !d.deleted)[0];
+  check('the derivation syncs with its step and equations', !!deriv && deriv.data.steps.length === 1
+    && deriv.data.steps[0].latex === '\\operatorname{Var}(q \\cdot k) = d_k' && deriv.data.from.length === 1 && /^\(\d\)$/.test(deriv.data.target.label || ''),
+  JSON.stringify(deriv && deriv.data));
+  await shot('derivation-sheet');
+  await page.click('#doc-derive .thread-close');
+  check('closing the derivation hides its sheet', await page.evaluate(() => document.querySelector('#doc-derive').classList.contains('hidden')));
   await page.click('.tool[data-tool="select"]');
 
   // (dialogs) close on navigation

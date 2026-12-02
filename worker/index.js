@@ -24,6 +24,20 @@
 //   GET    /api/vault/files/:sha256    - download a PDF
 //   PUT    /api/vault/files/:sha256    - upload a PDF (body must hash to :sha256)
 //   DELETE /api/vault/files/:sha256    - remove a PDF
+//   GET    /api/spaces                 - spaces I belong to
+//   POST   /api/spaces                 - create a space ({ name })
+//   GET    /api/spaces/:id             - a space: members, and its invite for the owner
+//   PATCH  /api/spaces/:id             - owner: rename ({ name })
+//   DELETE /api/spaces/:id             - owner: delete the space
+//   POST   /api/spaces/:id/invite      - owner: new invite code (replaces the old one)
+//   DELETE /api/spaces/:id/invite      - owner: stop the invite
+//   DELETE /api/spaces/:id/members/:account - leave (self) or remove (owner)
+//   POST   /api/spaces/:id/push        - write my posts (shelf papers)
+//   GET    /api/spaces/:id/pull?since=N - posts with seq > N
+//   DELETE /api/spaces/:id/posts/:post - author or owner: take a post down
+//   GET    /api/spaces/:id/files/:sha256 - a shelf paper's PDF, from the sharer's copy
+//   GET    /api/invites/:code          - what an invite is for
+//   POST   /api/invites/:code/join     - join with it
 //   POST   /api/bridge/register        - the Claude bridge reports its tunnel URL (bridge token)
 //   POST   /api/bridge/v1/chat/completions - forwarded to the Claude bridge (bridge token)
 
@@ -61,6 +75,27 @@ import {
   recordFile,
   forgetFile,
 } from './vault.js';
+import {
+  SpaceError,
+  MAX_POSTS_PER_PUSH,
+  MAX_PUSH_BYTES as MAX_SPACE_PUSH_BYTES,
+  createSpace,
+  listSpaces,
+  getSpace,
+  renameSpace,
+  deleteSpace,
+  removeMember,
+  createInvite,
+  revokeInvite,
+  previewInvite,
+  joinByInvite,
+  requireMember,
+  partitionPosts,
+  pushPosts,
+  pullPosts,
+  removePost,
+  shelfFileHolders,
+} from './spaces.js';
 
 // The reader's own address (passkeys are per host; sign-in codes cross hosts).
 const READER_HOST = 'why-reader.openrnd.dev';
@@ -91,6 +126,10 @@ export default {
       const fileMatch = url.pathname.match(/^\/api\/vault\/files\/([^/]+)$/);
       if (fileMatch) return await withSession(request, env, (req, e, user) => handleFile(req, e, user, fileMatch[1]));
 
+      if (url.pathname.startsWith('/api/spaces') || url.pathname.startsWith('/api/invites/')) {
+        return await withSession(request, env, (req, e, user) => handleSpaces(req, e, user, url));
+      }
+
       const route = request.method + ' ' + url.pathname;
       switch (route) {
         case 'POST /api/auth/register/options': return await handleRegisterOptions(request, env);
@@ -114,6 +153,7 @@ export default {
       }
     } catch (e) {
       if (e instanceof PasskeyError) return json({ error: e.message }, 400);
+      if (e instanceof SpaceError) return json({ error: e.message }, e.status);
       console.error('Worker error:', e);
       return json({ error: 'Internal error' }, 500);
     }
@@ -348,6 +388,98 @@ async function handleFileUpload(request, env, user, fileId, key) {
   await env.VAULT_FILES.put(key, bytes, { httpMetadata: { contentType: 'application/pdf' } });
   await recordFile(env.DB, user.id, fileId, bytes.length);
   return json({ ok: true, existed: false }, 201);
+}
+
+// ── Spaces ──
+
+const MAX_SPACE_BODY_BYTES = 4 * 1024;
+
+async function handleSpaces(request, env, user, url) {
+  const m = request.method;
+  const parts = url.pathname.split('/').slice(2).map(decodeURIComponent); // ['spaces', id, ...] or ['invites', code, ...]
+  const limited = async () => {
+    const { success } = await env.API_LIMITER.limit({ key: user.id });
+    return success ? null : json({ error: 'Too many requests' }, 429);
+  };
+  const body = async (max = MAX_SPACE_BODY_BYTES) => {
+    const { body, error } = await readJson(request, max);
+    if (error) throw error;
+    return body || {};
+  };
+
+  try {
+    if (parts[0] === 'invites') {
+      const [, code, action] = parts;
+      if (parts.length === 2 && m === 'GET') {
+        const { success } = await env.AUTH_LIMITER.limit({ key: clientIp(request) });
+        if (!success) return json({ error: 'Too many attempts, try again in a minute' }, 429);
+        return json(await previewInvite(env.DB, code, user.id));
+      }
+      if (action === 'join' && parts.length === 3 && m === 'POST') {
+        const { success } = await env.AUTH_LIMITER.limit({ key: clientIp(request) });
+        if (!success) return json({ error: 'Too many attempts, try again in a minute' }, 429);
+        return json(await joinByInvite(env.DB, code, user.id));
+      }
+      return json({ error: 'Not found' }, 404);
+    }
+
+    const [, id, sub, arg] = parts;
+    if (parts.length === 1) {
+      if (m === 'GET') return json({ spaces: await listSpaces(env.DB, user.id) });
+      if (m === 'POST') return (await limited()) || json(await createSpace(env.DB, user.id, (await body()).name), 201);
+    } else if (parts.length === 2) {
+      if (m === 'GET') return json(await getSpace(env.DB, id, user.id));
+      if (m === 'PATCH') return json(await renameSpace(env.DB, id, user.id, (await body()).name));
+      if (m === 'DELETE') {
+        await deleteSpace(env.DB, id, user.id);
+        return json({ ok: true });
+      }
+    } else if (sub === 'invite' && parts.length === 3) {
+      if (m === 'POST') return (await limited()) || json(await createInvite(env.DB, id, user.id));
+      if (m === 'DELETE') {
+        await revokeInvite(env.DB, id, user.id);
+        return json({ ok: true });
+      }
+    } else if (sub === 'members' && parts.length === 4 && m === 'DELETE') {
+      await removeMember(env.DB, id, user.id, arg);
+      return json({ ok: true });
+    } else if (sub === 'push' && parts.length === 3 && m === 'POST') {
+      const tooMany = await limited();
+      if (tooMany) return tooMany;
+      await requireMember(env.DB, id, user.id);
+      const raw = (await body(MAX_SPACE_PUSH_BYTES)).posts;
+      if (!Array.isArray(raw) || raw.length > MAX_POSTS_PER_PUSH) {
+        return json({ error: `posts must be an array of at most ${MAX_POSTS_PER_PUSH}` }, 400);
+      }
+      const { posts, rejected } = partitionPosts(raw);
+      const { stale } = await pushPosts(env.DB, id, user.id, posts);
+      return json({ stale, rejected });
+    } else if (sub === 'pull' && parts.length === 3 && m === 'GET') {
+      await requireMember(env.DB, id, user.id);
+      const since = Number(url.searchParams.get('since') || '0');
+      if (!Number.isSafeInteger(since) || since < 0) return json({ error: 'since must be a non-negative integer' }, 400);
+      return json(await pullPosts(env.DB, id, since));
+    } else if (sub === 'posts' && parts.length === 4 && m === 'DELETE') {
+      await removePost(env.DB, id, user.id, arg);
+      return json({ ok: true });
+    } else if (sub === 'files' && parts.length === 4 && m === 'GET') {
+      await requireMember(env.DB, id, user.id);
+      if (!FILE_ID.test(arg)) return json({ error: 'File id must be a lowercase SHA-256 hex digest' }, 400);
+      let obj = null;
+      for (const holder of (await shelfFileHolders(env.DB, id, arg)) || []) {
+        obj = await env.VAULT_FILES.get(fileKey(holder, arg));
+        if (obj) break;
+      }
+      if (!obj) return json({ error: 'This paper is not on the shelf, or its file has not been uploaded yet' }, 404);
+      return new Response(obj.body, {
+        headers: { 'Content-Type': 'application/pdf', 'Content-Length': String(obj.size), 'Cache-Control': 'private, no-store' },
+      });
+    }
+    return json({ error: 'Not found' }, 404);
+  } catch (e) {
+    if (e instanceof Response) return e; // a readJson error
+    throw e;
+  }
 }
 
 // ── Bug reports ──

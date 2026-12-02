@@ -1101,3 +1101,43 @@ a.wl-trashed { text-decoration: line-through; }
 .doc-thread .explain-card { border: none; padding: 0; background: none; }
 .thread-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .anno-mark.anno-open { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Derivation sheet, in the explanation thread's slot. */
+.derive-slot { flex: 1 0 auto; padding-bottom: 12px; }
+.derive-head .thread-quote { color: inherit; }
+.derive-body section { margin-bottom: 16px; }
+.derive-label { margin: 0 0 6px; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.derive-eq { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.derive-eq-show { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; cursor: pointer; overflow-x: auto; }
+.derive-eq-show:disabled { cursor: default; opacity: 0.7; }
+.derive-eq[data-role="target"] .derive-eq-show { border-color: var(--accent); }
+.derive-eq-name { font-size: 0.8rem; font-weight: 600; }
+.derive-eq-math { max-width: 100%; font-size: 0.9rem; }
+.derive-eq-math .katex-display, .derive-step-math .katex-display, .derive-preview .katex-display { margin: 0.2em 0; }
+.derive-eq-math img { max-width: 100%; max-height: 80px; }
+/* 16px: iOS zooms the page into a smaller field on focus. */
+.derive-pick { width: 100%; min-height: 44px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; font-size: max(16px, 1em); }
+.derive-hint { margin: 6px 0 0; font-size: 0.8rem; }
+.derive-steps { margin: 0; padding-left: 1.6em; }
+.derive-step { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.derive-step.editing { background: var(--accent-light); }
+.derive-step-math { overflow-x: auto; }
+.derive-step-note { font-size: 0.85rem; color: var(--muted); }
+.derive-step-tools { display: none; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.derive-step.open .derive-step-tools, .derive-step.editing .derive-step-tools { display: flex; }
+.derive-step-math { cursor: pointer; }
+.derive-step-tools .btn-small { min-height: 32px; }
+.derive-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.derive-composer { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--block-bg); border-top: 1px solid var(--border); }
+.derive-composer textarea, .derive-composer input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-size: max(16px, 1em); }
+.derive-composer textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; min-height: 44px; }
+.derive-preview { overflow-x: auto; }
+.derive-preview:empty { display: none; }
+.derive-composer-row, .derive-composer-more { display: flex; gap: 8px; align-items: flex-start; }
+.derive-composer-row textarea, .derive-composer-more input { flex: 1; min-width: 0; }
+.derive-composer-row .btn { flex: none; }
+/* The sheet is short on a phone: the note field shows only while writing a step. */
+.derive-composer:not(:focus-within):not(.editing) .derive-composer-more { display: none; }
+.derive-list { list-style: none; margin: 0; padding: 0; }
+.derive-row button { width: 100%; min-height: 44px; text-align: left; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.derive-row button:hover, .derive-row.current button { background: var(--accent-light); }

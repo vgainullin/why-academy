@@ -46,6 +46,9 @@ const Stroke = z.looseObject({
 });
 
 const MdBlock = z.looseObject({ id: Id, type: z.literal('md'), text: Text(200_000) });
+// An equation as a derivation copies it from its tag.
+const Eq = z.looseObject({ annoId: Id.optional(), label: Text(32).optional(), latex: Text(20_000).optional() });
+
 const InkBlock = z.looseObject({
   id: Id,
   type: z.literal('ink'),
@@ -82,6 +85,8 @@ export const DATA_SCHEMAS = {
     color: Text(32),
     comment: Text(50_000).optional(),
     tags: Tags.optional(),
+    // An equation tag (region): the number printed beside it, e.g. "(12)".
+    label: Text(32).optional(),
   }),
   ink: z.looseObject({
     docId: FileId,
@@ -105,6 +110,20 @@ export const DATA_SCHEMAS = {
     annoId: Id.optional(),
     noteId: Id.optional(),
     explanation: Text(100_000).optional(),
+  }),
+  // A derivation of a tagged equation (lib/vault/derivation.js).
+  derivation: z.looseObject({
+    docId: FileId,
+    title: Text(300),
+    target: Eq,
+    from: z.array(Eq).max(50),
+    steps: z.array(z.looseObject({
+      id: Id,
+      latex: Text(5_000),
+      note: Text(5_000).optional(),
+      by: z.enum(['me', 'llm', 'paper']),
+    })).max(500),
+    status: z.enum(['open', 'done']),
   }),
 };
 

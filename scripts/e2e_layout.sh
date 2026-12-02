@@ -14,5 +14,7 @@ trap 'stop_isolated_server; rm -rf "$RUN"' EXIT
 
 start_isolated_server "$RUN"
 node "$ROOT/scripts/feature_test/make_fixture.mjs" "$RUN/attention-note.pdf" --book
-E2E_ORIGIN="$ORIGIN" E2E_TOKEN="$TOKEN" E2E_FIXTURE="$RUN/attention-note.pdf" E2E_OUT="$OUT" \
+# A second paper with other bytes, which another member puts on a space's shelf.
+node "$ROOT/scripts/feature_test/make_fixture.mjs" "$RUN/variance.pdf" --no-outline
+E2E_ORIGIN="$ORIGIN" E2E_TOKEN="$TOKEN" E2E_FIXTURE="$RUN/attention-note.pdf" E2E_FIXTURE2="$RUN/variance.pdf" E2E_OUT="$OUT" \
   node "$ROOT/tests/e2e/layout.e2e.mjs"

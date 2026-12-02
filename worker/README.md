@@ -41,6 +41,16 @@ Every accepted write gets the next per-account `seq`; clients pull with `seq > c
 
 AI actions (equation to LaTeX, explanations, card drafts, handwriting to text) call the backend from Settings directly from the browser; the Worker never sees the API key.
 
+## Spaces
+
+A space is a small private group of accounts (up to 20) with a shared paper library. Tables: `spaces`, `space_members`, `space_invites`, `space_posts` (migration `0004_spaces.sql`); code in `worker/spaces.js` and `lib/vault/spaces.js`.
+
+- **Joining:** the owner makes an invite link, `#join=XXXX-XXXX` (8 characters, ~40 bits). It lasts 7 days; a new link replaces the old one, and the owner can turn it off. Opening it signed out asks for an account first. Preview and join are rate limited per IP like passkey requests.
+- **Shelf:** a member puts papers from their library on the shelf (a `paper` post whose id is the PDF's SHA-256, with title, authors, page count and an optional note). Any member can add a shelf paper to their own library: the PDF is read from the sharer's R2 copy, or from another member who added it, and then uploaded to the reader's own vault as usual.
+- **Privacy:** nothing from a vault is shared unless its owner puts it on a shelf. Members see each other's display names and shelf papers, never marks, notes, ink or explanations. A non-member gets 404 for a space, whether or not it exists.
+- **Leaving:** a member can leave and the owner can remove members; their shelf papers go with them (copies others added stay with those people). The owner cannot leave, only delete the space. The author or the owner can take a paper off the shelf.
+- **Sync:** `space_posts` works like `vault_items`: client-chosen ids, last write wins by edit time and author, a per-space `seq`, pulled with `seq > cursor`. Only current members' posts are served. Published marks and comments can come later as new post kinds.
+
 ## Endpoints
 
 | Route | Auth | Purpose |
@@ -56,6 +66,14 @@ AI actions (equation to LaTeX, explanations, card drafts, handwriting to text) c
 | `POST /api/vault/push` | session | write vault items (`{ items }`, up to 200) |
 | `GET /api/vault/pull?since=N` | session | vault items with `seq > N`, paged |
 | `HEAD/GET/PUT/DELETE /api/vault/files/:sha256` | session | PDF bytes in R2 |
+| `GET/POST /api/spaces` | session | my spaces / create one (`{ name }`) |
+| `GET/PATCH/DELETE /api/spaces/:id` | member / owner | a space with its members (and invite, for the owner); rename; delete |
+| `POST/DELETE /api/spaces/:id/invite` | owner | new invite link / turn it off |
+| `DELETE /api/spaces/:id/members/:account` | member / owner | leave / remove a member |
+| `POST /api/spaces/:id/push`, `GET .../pull?since=N` | member | write my shelf posts / read posts with `seq > N` |
+| `DELETE /api/spaces/:id/posts/:post` | author / owner | take a paper off the shelf |
+| `GET /api/spaces/:id/files/:sha256` | member | a shelf paper's PDF |
+| `GET /api/invites/:code`, `POST .../join` | session | what an invite is for / join |
 
 ## Public files
 

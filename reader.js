@@ -8,7 +8,9 @@
 //   task  a todo, an "explain this" follow-up, a derivation, or a question
 //         for journal club
 //   note  Markdown + ink blocks, linked with [[Title]] and [[@anno]]
-// Routes: #doc=<id>[&p=<page>], #note=<id>, #study
+//   spaces  shared paper libraries of small groups (lib/vault/spaces.js);
+//           not in the vault, fetched from the server when shown
+// Routes: #doc=<id>[&p=<page>], #note=<id>, #study, #space=<id>, #join=<code>
 
 import { VaultStore } from './lib/vault/store.js';
 import {
@@ -31,6 +33,7 @@ import { explainPassage, answerFollowUp, equationToLatex, draftCard, friendlyErr
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
+import { Spaces, initials, inviteCodeFrom, formatInviteCode, paperPost } from './lib/vault/spaces.js';
 
 const $ = sel => document.querySelector(sel);
 const C = window.WhyCommon;
@@ -60,6 +63,7 @@ const CRAMPED = matchMedia('(max-width: 1279px)');
 const MAX_PDF_BYTES = 64 * 1024 * 1024; // worker/vault.js MAX_FILE_BYTES
 
 const store = new VaultStore();
+const spaces = new Spaces();
 const state = {
   view: 'empty',
   docId: null,
@@ -449,6 +453,8 @@ function parseHash() {
   if (h.has('doc')) return { view: 'doc', id: h.get('doc'), page: +h.get('p') || null, anno: h.get('a'), q: h.get('q') };
   if (h.has('note')) return { view: 'note', id: h.get('note') };
   if (h.has('study')) return { view: 'study', task: h.get('t') };
+  if (h.has('space')) return { view: 'space', id: h.get('space') };
+  if (h.has('join')) return { view: 'join', code: inviteCodeFrom(h.get('join')) };
   return { view: 'empty' };
 }
 
@@ -499,6 +505,12 @@ async function route() {
   } else if (r.view === 'note' && exists(r.id)) {
     openNoteView(r.id);
     if (pendingNotes.has(r.id)) $('#note-root .note-title')?.focus();
+  } else if (r.view === 'space') {
+    showView('space');
+    await openSpace(r.id);
+  } else if (r.view === 'join') {
+    showView('space');
+    await joinFromLink(r.code);
   } else if (r.view === 'study') {
     showView('study');
     if (state.review && state.review.done) state.review = null;
@@ -523,9 +535,9 @@ function showView(view) {
   if (state.view === 'note' && view !== 'note') closeNoteView();
   if (state.view === 'doc' && view !== 'doc') closeDoc();
   state.view = view;
-  for (const v of ['empty', 'doc', 'note', 'study']) $('#view-' + v).classList.toggle('hidden', v !== view);
+  for (const v of ['empty', 'doc', 'note', 'study', 'space']) $('#view-' + v).classList.toggle('hidden', v !== view);
   $('#panel').classList.toggle('hidden', !(state.panelOpen && (view === 'doc' || view === 'note')));
-  const titles = { empty: '', study: 'Study' };
+  const titles = { empty: '', study: 'Study', space: 'Space' };
   if (view in titles) $('#view-title').textContent = titles[view];
   // The library is the way forward from the empty view; elsewhere it covers
   // the content on narrow screens.
@@ -580,6 +592,7 @@ function renderSidebar() {
   if (q.open.length) parts.push(`<span class="count open">${q.open.length} open</span>`);
   $('#study-counts').innerHTML = parts.join('') || '<span class="count">all clear</span>';
   $('#open-study').classList.toggle('active', state.view === 'study');
+  renderSpaceList();
 }
 
 // ── Search ──
@@ -845,28 +858,36 @@ async function importFiles(files) {
         continue;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const id = await store.addFile(bytes);
-      if (isTrashed(store.get(id))) {
-        // Adding a paper that is in the trash brings it back, marks and all.
-        await trackedUpdate(id, { trashedAt: undefined });
-        toast('Restored from Recently deleted, with its marks');
-      } else if (!store.get(id)) {
-        const meta = await readPdfInfo(bytes);
-        const fallback = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ');
-        const title = meta.title && meta.title.length > 3 && !/^untitled|\.(docx?|tex|dvi)$/i.test(meta.title) ? meta.title : fallback;
-        await store.put('doc', id, {
-          title: title.slice(0, 500),
-          filename: file.name.slice(0, 300),
-          pages: meta.pages,
-          size: bytes.length,
-          authors: meta.authors ? meta.authors.slice(0, 2000) : undefined,
-        });
-      }
-      navigate('#doc=' + id);
+      navigate('#doc=' + (await addPdf(bytes, file.name)));
     } catch (e) {
       reportError('Could not add ' + file.name, e);
     }
   }
+}
+
+// Adds PDF bytes to the library (or brings a trashed copy back) and returns
+// its id. known: title and authors to use instead of the file's own metadata,
+// for a paper added from a space's shelf.
+async function addPdf(bytes, filename, known) {
+  const id = await store.addFile(bytes);
+  if (isTrashed(store.get(id))) {
+    // Adding a paper that is in the trash brings it back, marks and all.
+    await trackedUpdate(id, { trashedAt: undefined });
+    toast('Restored from Recently deleted, with its marks');
+  } else if (!store.get(id)) {
+    const meta = await readPdfInfo(bytes);
+    const fallback = filename.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ');
+    const title = known?.title || (meta.title && meta.title.length > 3 && !/^untitled|\.(docx?|tex|dvi)$/i.test(meta.title) ? meta.title : fallback);
+    const authors = known?.authors || meta.authors;
+    await store.put('doc', id, {
+      title: title.slice(0, 500),
+      filename: filename.slice(0, 300),
+      pages: meta.pages,
+      size: bytes.length,
+      authors: authors ? authors.slice(0, 2000) : undefined,
+    });
+  }
+  return id;
 }
 
 function closeDoc() {
@@ -2891,6 +2912,427 @@ async function grade(i) {
   renderStudy();
 }
 
+// ── Spaces ──
+//
+// A space is a small private group with a shared paper library. Members put
+// papers from their library on its shelf; anyone in it can add them to their
+// own. Spaces are fetched from the server when shown (lib/vault/spaces.js).
+
+const signedIn = () => !!(window.WhyAuth && window.WhyAuth.getUser());
+const myId = () => window.WhyAuth?.getUser()?.id || null;
+
+function renderSpaceList() {
+  const list = $('#space-list');
+  $('#new-space').classList.toggle('hidden', !signedIn());
+  list.innerHTML = '';
+  if (!signedIn()) {
+    list.innerHTML = '<li class="side-empty">Sign in to share papers with a group</li>';
+    return;
+  }
+  if (!spaces.list) {
+    list.innerHTML = '<li class="side-empty">Loading…</li>';
+    return;
+  }
+  if (!spaces.list.length) list.innerHTML = '<li class="side-empty">No spaces yet</li>';
+  for (const sp of spaces.list) {
+    const li = document.createElement('li');
+    const active = state.view === 'space' && state.spaceId === sp.id;
+    li.innerHTML = `<a href="#space=${encodeURIComponent(sp.id)}" class="side-item${active ? ' active' : ''}">
+      <span class="side-item-title"></span><span class="side-item-meta">${sp.memberCount} ${sp.memberCount === 1 ? 'member' : 'members'}</span></a>`;
+    li.querySelector('.side-item-title').textContent = sp.name;
+    list.appendChild(li);
+  }
+}
+
+function loadSpaceList() {
+  if (!signedIn()) return;
+  spaces.loadList().catch(e => {
+    console.warn('Spaces unavailable', e);
+    if (!spaces.list) spaces.list = [];
+    renderSpaceList();
+  });
+}
+
+async function newSpace() {
+  if (!signedIn()) return toast('Sign in to make a space', true);
+  const name = await promptDialog('Name the space', '', { placeholder: 'Journal club, Reading group, Lab…', maxLength: 80 });
+  if (!name) return;
+  const sp = await spaces.create(name);
+  navigate('#space=' + encodeURIComponent(sp.id));
+}
+
+async function openSpace(id) {
+  state.spaceId = id;
+  const root = $('#view-space');
+  if (!signedIn()) {
+    root.innerHTML = '<div class="space"><p class="muted">Sign in to see this space.</p></div>';
+    return;
+  }
+  if (spaces.details.has(id)) renderSpace(id);
+  else root.innerHTML = '<div class="space"><p class="loading">Loading space…</p></div>';
+  try {
+    await spaces.load(id);
+  } catch (e) {
+    if (e.status === 404) {
+      toast('That space is not available: you may have left it, or it was deleted', true);
+      loadSpaceList();
+      history.replaceState(null, '', location.pathname);
+      return route();
+    }
+    throw e;
+  }
+  if (state.view === 'space' && state.spaceId === id) renderSpace(id);
+}
+
+function renderSpace(id) {
+  const d = spaces.details.get(id);
+  if (!d) return;
+  const owner = d.role === 'owner';
+  const root = $('#view-space');
+  $('#view-title').textContent = d.space.name;
+  const shelf = spaces.shelf(id);
+  root.innerHTML = `
+    <div class="space">
+      <div class="space-head">
+        <div class="space-title">
+          <h2></h2>
+          <p class="muted space-meta"></p>
+        </div>
+        <div class="space-actions">
+          ${owner ? '<button class="btn btn-primary" id="space-invite">Invite</button>' : ''}
+          <button class="btn-small" id="space-settings" title="${owner ? 'Members, rename or delete' : 'Members, leave'}">${owner ? 'Manage' : 'Members'}</button>
+        </div>
+      </div>
+      <ul class="space-members" aria-label="Members"></ul>
+      <section class="space-shelf">
+        <div class="space-shelf-head">
+          <h3>Library <span class="muted">${shelf.length}</span></h3>
+          <button class="btn btn-secondary" id="space-add">Add a paper</button>
+        </div>
+        <ul class="shelf"></ul>
+      </section>
+      <p class="muted space-privacy">Only members see this space. They see your name and the papers you add here, never your marks, notes or anything else in your library.</p>
+    </div>`;
+  root.querySelector('h2').textContent = d.space.name;
+  const n = d.members.length;
+  root.querySelector('.space-meta').textContent = `${n} ${n === 1 ? 'member' : 'members'}` + (owner ? ' · you own this space' : '');
+  const members = root.querySelector('.space-members');
+  for (const m of d.members) {
+    const li = document.createElement('li');
+    li.className = 'member-chip';
+    li.innerHTML = '<span class="avatar" aria-hidden="true"></span><span class="member-name"></span>';
+    li.querySelector('.avatar').textContent = initials(m.displayName);
+    li.querySelector('.member-name').textContent = m.id === myId() ? m.displayName + ' (you)' : m.displayName;
+    members.appendChild(li);
+  }
+
+  const list = root.querySelector('.shelf');
+  if (!shelf.length) list.innerHTML = '<li class="shelf-empty muted">No papers yet. Add one from your library and everyone here can read it.</li>';
+  for (const post of shelf) list.appendChild(shelfItem(id, post, owner));
+
+  root.querySelector('#space-invite')?.addEventListener('click', () => inviteDialog(id).catch(e => reportError('Invite failed', e)));
+  root.querySelector('#space-settings').addEventListener('click', () => spaceSettingsDialog(id).catch(e => reportError('Space settings failed', e)));
+  root.querySelector('#space-add').addEventListener('click', () => sharePapersDialog(id).catch(e => reportError('Adding to the space failed', e)));
+}
+
+function shelfItem(spaceId, post, owner) {
+  const li = document.createElement('li');
+  li.className = 'shelf-item';
+  li.dataset.paper = post.id;
+  const mine = post.authorId === myId();
+  const inLibrary = !!liveDoc(post.id);
+  li.innerHTML = `
+    <div class="shelf-main">
+      <div class="shelf-title"></div>
+      <div class="shelf-authors muted"></div>
+      <blockquote class="shelf-note"></blockquote>
+      <div class="shelf-meta muted"></div>
+    </div>
+    <div class="shelf-actions">
+      <button class="btn ${inLibrary ? 'btn-secondary' : 'btn-primary'} shelf-open">${inLibrary ? 'Open' : 'Add to my library'}</button>
+      ${mine || owner ? '<button class="btn-small shelf-remove" title="Take this paper off the shelf">Remove</button>' : ''}
+    </div>`;
+  li.querySelector('.shelf-title').textContent = post.data.title;
+  const authors = li.querySelector('.shelf-authors');
+  if (post.data.authors) authors.textContent = post.data.authors;
+  else authors.remove();
+  const note = li.querySelector('.shelf-note');
+  if (post.data.note) note.textContent = post.data.note;
+  else note.remove();
+  li.querySelector('.shelf-meta').textContent = `Added by ${mine ? 'you' : post.authorName}` + (post.data.pages ? ` · ${post.data.pages} pages` : '');
+
+  const open = li.querySelector('.shelf-open');
+  open.addEventListener('click', async () => {
+    if (liveDoc(post.id)) return navigate('#doc=' + post.id);
+    open.disabled = true;
+    open.textContent = 'Adding…';
+    try {
+      const bytes = await spaces.download(spaceId, post.id);
+      const id = await addPdf(bytes, post.data.filename || 'paper.pdf', { title: post.data.title, authors: post.data.authors });
+      toast('Added to your library');
+      navigate('#doc=' + id);
+    } catch (e) {
+      open.disabled = false;
+      open.textContent = 'Add to my library';
+      reportError('Could not add the paper', e);
+    }
+  });
+  li.querySelector('.shelf-remove')?.addEventListener('click', async () => {
+    const ok = await confirmDialog('Take this paper off the shelf?', mine
+      ? 'Members who already added it keep their copy.'
+      : `${post.authorName} added it. Members who already added it keep their copy.`, 'Remove');
+    if (!ok) return;
+    await spaces.unshare(spaceId, post.id).catch(e => reportError('Removing failed', e));
+    renderSpace(spaceId);
+  });
+  return li;
+}
+
+// A yes/no dialog. Resolves true for the confirm button.
+function confirmDialog(title, text, confirmLabel, danger = false) {
+  const dlg = $('#dialog');
+  dlg.innerHTML = `<form method="dialog" class="dialog-form">
+      <h3></h3><p class="muted"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn btn-secondary">Cancel</button>
+        <button value="ok" class="btn ${danger ? 'btn-secondary danger' : 'btn-primary'}"></button>
+      </div>
+    </form>`;
+  dlg.querySelector('h3').textContent = title;
+  dlg.querySelector('p').textContent = text;
+  dlg.querySelector('button[value="ok"]').textContent = confirmLabel;
+  return new Promise(resolve => {
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok');
+    dlg.showModal();
+  });
+}
+
+async function sharePapersDialog(spaceId) {
+  const onShelf = new Set(spaces.shelf(spaceId).map(p => p.id));
+  const docs = store.all('doc').filter(d => !isTrashed(d) && !onShelf.has(d.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const dlg = $('#dialog');
+  dlg.innerHTML = `<form method="dialog" class="dialog-form share-form">
+      <h3>Add papers to the shelf</h3>
+      <p class="muted">Members can read them and add them to their own libraries. Your marks and notes stay private.</p>
+      <ul class="share-list"></ul>
+      <label>Note for the group (optional)<textarea rows="2" maxlength="1000" placeholder="Why it is worth reading, which section to start with…"></textarea></label>
+      <p class="dialog-status" role="status"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn btn-secondary">Cancel</button>
+        <button value="ok" class="btn btn-primary" disabled>Add</button>
+      </div>
+    </form>`;
+  const list = dlg.querySelector('.share-list');
+  const okBtn = dlg.querySelector('button[value="ok"]');
+  if (!docs.length) {
+    list.innerHTML = `<li class="muted">${store.all('doc').some(d => !isTrashed(d)) ? 'Every paper in your library is already here.' : 'Your library is empty. Add a PDF first.'}</li>`;
+  }
+  for (const d of docs) {
+    const li = document.createElement('li');
+    li.innerHTML = '<label class="share-row"><input type="checkbox"><span class="share-title"></span><span class="muted share-pages"></span></label>';
+    li.querySelector('input').value = d.id;
+    li.querySelector('.share-title').textContent = d.data.title;
+    li.querySelector('.share-pages').textContent = d.data.pages ? d.data.pages + ' pp' : '';
+    list.appendChild(li);
+  }
+  // A paper open now is the likely one to share.
+  const current = state.docId && list.querySelector(`input[value="${state.docId}"]`);
+  if (current) current.checked = true;
+  const update = () => {
+    const n = list.querySelectorAll('input:checked').length;
+    okBtn.disabled = !n;
+    okBtn.textContent = n > 1 ? `Add ${n} papers` : 'Add';
+  };
+  list.addEventListener('change', update);
+  update();
+
+  const chosen = await new Promise(resolve => {
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? [...list.querySelectorAll('input:checked')].map(i => i.value) : null);
+    dlg.showModal();
+  });
+  if (!chosen || !chosen.length) return;
+  const note = dlg.querySelector('textarea').value;
+  const { stale, rejected } = await spaces.share(spaceId, chosen.map(id => paperPost(store.get(id), note)));
+  if (stale.length) toast(`${stale.length === 1 ? 'That paper was' : stale.length + ' papers were'} already on the shelf`);
+  else if (rejected.length) toast(`${rejected.length} paper(s) could not be added: ${rejected[0].issue}`, true);
+  else toast(chosen.length === 1 ? 'Added to the shelf' : `${chosen.length} papers added to the shelf`);
+  renderSpace(spaceId);
+}
+
+function inviteLink(code) {
+  return location.origin + location.pathname + '#join=' + formatInviteCode(code);
+}
+
+async function inviteDialog(spaceId) {
+  const d = spaces.details.get(spaceId);
+  let invite = d.invite || (await spaces.newInvite(spaceId));
+  const dlg = $('#dialog');
+  dlg.innerHTML = `<form method="dialog" class="dialog-form invite-form">
+      <h3>Invite people</h3>
+      <p class="muted">Anyone with this link can join after signing in. It works for 7 days.</p>
+      <input type="text" class="invite-link" readonly aria-label="Invite link">
+      <p class="dialog-status" role="status"></p>
+      <div class="invite-manage">
+        <button type="button" class="btn-small invite-new" title="Make a new link; the old one stops working">New link</button>
+        <button type="button" class="btn-small invite-stop">Turn off link</button>
+      </div>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn btn-secondary">Done</button>
+        <button type="button" class="btn btn-primary invite-copy">${navigator.share && COARSE.matches ? 'Share link' : 'Copy link'}</button>
+      </div>
+    </form>`;
+  const field = dlg.querySelector('.invite-link');
+  const status = dlg.querySelector('.dialog-status');
+  const show = () => {
+    field.value = invite ? inviteLink(invite.code) : '';
+    field.placeholder = 'No invite link';
+    const days = invite ? Math.max(1, Math.round((invite.expiresAt - Date.now()) / 86400000)) : 0;
+    status.textContent = invite ? `Expires in ${days} ${days === 1 ? 'day' : 'days'}.` : 'The link is off. Nobody new can join until you make a new one.';
+    dlg.querySelector('.invite-copy').disabled = !invite;
+    dlg.querySelector('.invite-stop').disabled = !invite;
+  };
+  show();
+  dlg.querySelector('.invite-copy').addEventListener('click', async () => {
+    const url = field.value;
+    try {
+      if (navigator.share && COARSE.matches) {
+        await navigator.share({ title: 'Join ' + d.space.name + ' on Why Academy', url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      status.textContent = 'Link copied.';
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      field.select();
+      status.textContent = 'Copy the link above.';
+    }
+  });
+  dlg.querySelector('.invite-new').addEventListener('click', async () => {
+    invite = await spaces.newInvite(spaceId).catch(e => (reportError('New link failed', e), invite));
+    show();
+  });
+  dlg.querySelector('.invite-stop').addEventListener('click', async () => {
+    await spaces.stopInvite(spaceId).then(() => { invite = null; }, e => reportError('Turning off the link failed', e));
+    show();
+  });
+  dlg.showModal();
+  field.select();
+}
+
+async function spaceSettingsDialog(spaceId) {
+  const d = spaces.details.get(spaceId);
+  const owner = d.role === 'owner';
+  const dlg = $('#dialog');
+  dlg.innerHTML = `<form method="dialog" class="dialog-form space-settings">
+      <h3></h3>
+      <ul class="member-list"></ul>
+      <div class="dialog-actions">
+        ${owner ? '<button type="button" class="btn-small space-rename">Rename</button><button type="button" class="btn-small danger space-delete">Delete space</button>'
+    : '<button type="button" class="btn-small danger space-leave">Leave space</button>'}
+        <span class="spacer"></span>
+        <button value="cancel" class="btn btn-secondary">Done</button>
+      </div>
+    </form>`;
+  dlg.querySelector('h3').textContent = d.space.name;
+  const list = dlg.querySelector('.member-list');
+  for (const m of d.members) {
+    const li = document.createElement('li');
+    li.className = 'member-row';
+    li.innerHTML = '<span class="avatar" aria-hidden="true"></span><span class="member-name"></span><span class="muted member-role"></span>';
+    li.querySelector('.avatar').textContent = initials(m.displayName);
+    li.querySelector('.member-name').textContent = m.displayName + (m.id === myId() ? ' (you)' : '');
+    li.querySelector('.member-role').textContent = m.role === 'owner' ? 'Owner' : '';
+    if (owner && m.role !== 'owner') {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn-small';
+      b.textContent = 'Remove';
+      b.addEventListener('click', async () => {
+        dlg.close();
+        if (!(await confirmDialog(`Remove ${m.displayName}?`, 'Papers they added leave the shelf with them.', 'Remove', true))) return;
+        await spaces.removeMember(spaceId, m.id).catch(e => reportError('Removing failed', e));
+        renderSpace(spaceId);
+      });
+      li.appendChild(b);
+    }
+    list.appendChild(li);
+  }
+  dlg.querySelector('.space-rename')?.addEventListener('click', async () => {
+    dlg.close();
+    const name = await promptDialog('Rename the space', d.space.name, { maxLength: 80 });
+    if (!name || name === d.space.name) return;
+    await spaces.rename(spaceId, name).catch(e => reportError('Renaming failed', e));
+    renderSpace(spaceId);
+  });
+  dlg.querySelector('.space-delete')?.addEventListener('click', async () => {
+    dlg.close();
+    if (!(await confirmDialog(`Delete ${d.space.name}?`, 'The space, its members and its shelf go for everyone. Papers people added to their own libraries stay there.', 'Delete space', true))) return;
+    await spaces.remove(spaceId);
+    toast('Space deleted');
+    navigate('#');
+  });
+  dlg.querySelector('.space-leave')?.addEventListener('click', async () => {
+    dlg.close();
+    if (!(await confirmDialog(`Leave ${d.space.name}?`, 'Papers you added leave the shelf. Papers you added to your library stay yours.', 'Leave', true))) return;
+    await spaces.leave(spaceId, myId());
+    toast('You left the space');
+    navigate('#');
+  });
+  dlg.showModal();
+}
+
+// #join=<code>: an invite link. Signed out, it asks for an account first;
+// the route runs again once signed in.
+async function joinFromLink(code) {
+  state.spaceId = null;
+  const root = $('#view-space');
+  $('#view-title').textContent = 'Invite';
+  const card = (title, text, buttons) => {
+    root.innerHTML = `<div class="space"><div class="join-card"><h2></h2><p class="muted"></p><div class="join-actions"></div></div></div>`;
+    root.querySelector('h2').textContent = title;
+    root.querySelector('p').textContent = text;
+    for (const [label, cls, run] of buttons) {
+      const b = document.createElement('button');
+      b.className = 'btn ' + cls;
+      b.textContent = label;
+      b.addEventListener('click', () => Promise.resolve(run()).catch(e => reportError(label + ' failed', e)));
+      root.querySelector('.join-actions').appendChild(b);
+    }
+  };
+  const leave = () => navigate('#');
+  if (!code) return card('This invite link is incomplete', 'Ask for the link again, and open all of it.', [['Go to my library', 'btn-secondary', leave]]);
+  if (!signedIn()) {
+    return card("You're invited to a space", 'Spaces are small groups that share a paper library. Sign in or create an account to see the invite.', [
+      ['Sign in', 'btn-primary', () => window.WhyAuth.signIn()],
+      ['Create account', 'btn-secondary', () => window.WhyAuth.signUp()],
+    ]);
+  }
+  root.innerHTML = '<div class="space"><p class="loading">Checking the invite…</p></div>';
+  let preview;
+  try {
+    preview = await spaces.previewInvite(code);
+  } catch (e) {
+    return card('This invite does not work', e.message || 'It may have expired or been turned off. Ask for a new link.', [['Go to my library', 'btn-secondary', leave]]);
+  }
+  const go = () => {
+    history.replaceState(null, '', '#space=' + encodeURIComponent(preview.spaceId));
+    return route();
+  };
+  if (preview.isMember) return go();
+  const n = preview.memberCount;
+  card(`Join ${preview.name}?`,
+    `${preview.ownerName} invited you. ${n} ${n === 1 ? 'member' : 'members'} so far. Members see your name and the papers you add to the shelf; nothing else from your library is shared.`, [
+      ['Join', 'btn-primary', async () => {
+        await spaces.join(code);
+        toast('You joined ' + preview.name);
+        await go();
+      }],
+      ['Not now', 'btn-secondary', leave],
+    ]);
+}
+
+spaces.addEventListener('change', () => renderSpaceList());
+
 // ── Store events ──
 
 let refreshQueued = false;
@@ -2912,6 +3354,8 @@ store.addEventListener('change', e => {
       renderPanel();
     } else if (state.view === 'study' && !state.review) {
       renderStudy();
+    } else if (state.view === 'space' && state.spaceId) {
+      renderSpace(state.spaceId); // "Add to my library" becomes "Open"
     }
     if (lastQuery) search(lastQuery);
   });
@@ -3067,6 +3511,7 @@ function wire() {
     e.target.value = '';
   });
   $('#new-note').addEventListener('click', newNote);
+  $('#new-space').addEventListener('click', () => newSpace().catch(e => reportError('Making the space failed', e)));
   $('#delete-note').addEventListener('click', async () => {
     const n = store.get(state.noteId);
     mainEditor.close();
@@ -3311,6 +3756,8 @@ function wire() {
   addEventListener('pagehide', flushEditors);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushEditors();
+    // Coming back to a space: others may have added papers meanwhile.
+    else if (state.view === 'space' && state.spaceId) openSpace(state.spaceId).catch(e => reportError('Refreshing the space failed', e));
   });
 }
 
@@ -3324,6 +3771,8 @@ function openVault(user) {
 async function openVaultNow(user) {
   const accountId = user ? user.id : null;
   if (store.db && store.accountId === accountId) return;
+  spaces.reset();
+  loadSpaceList();
   mainEditor.close();
   sideEditor.close();
   closeDoc();

@@ -3,11 +3,13 @@
 // layout faults (sideways page overflow, controls off screen, small tap
 // targets). Run through scripts/e2e_layout.sh. AI calls are stubbed.
 //
-// Env: E2E_ORIGIN, E2E_TOKEN, E2E_FIXTURE, E2E_OUT, LAYOUT_ONLY (device names, comma-separated).
+// Env: E2E_ORIGIN, E2E_TOKEN, E2E_FIXTURE, E2E_FIXTURE2 (a second paper, for
+// another member to share), E2E_OUT, LAYOUT_ONLY (device names, comma-separated).
 
-import { webkit } from 'playwright-core';
+import { webkit, chromium } from 'playwright-core';
 import { readFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -26,8 +28,48 @@ const DEVICES = {
   ipad: { viewport: { width: 834, height: 1194 }, deviceScaleFactor: 2, hasTouch: true },
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
 };
+// E2E_BROWSER=chromium, E2E_CHROMIUM=<path>: a rough stand-in where WebKit cannot be installed.
+// WebKit is the browser that counts (Safari on iPhone and iPad).
+const engine = process.env.E2E_BROWSER === 'chromium' ? chromium : webkit;
+const engineOpts = engine === chromium ? { executablePath: process.env.E2E_CHROMIUM, args: ['--no-sandbox'] } : {};
 const only = (process.env.LAYOUT_ONLY || '').split(',').filter(Boolean);
 const EXPLANATION = '**In one sentence:** large logits push the softmax into a flat region.\n\n1. **In plain terms** - the scores grow with $\\sqrt{d_k}$, so one entry dominates.\n2. **Why it matters** - the gradient there is close to zero:\n\n$$\\frac{\\partial\\,\\mathrm{softmax}(z)_i}{\\partial z_j} = s_i(\\delta_{ij} - s_j)$$\n\n3. **Check yourself** - what happens to the variance when you divide by $\\sqrt{d_k}$?';
+
+// Calls the API from here as an account (session token), for setting up spaces.
+async function call(session, method, path, body, raw) {
+  const headers = { Origin: B, Cookie: '__Host-wa_session=' + session };
+  if (body && !raw) headers['Content-Type'] = 'application/json';
+  const r = await fetch(B + path, { method, headers, body: raw ? body : body && JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+// Another member, Ada, and two spaces: "Journal club" (ours; Ada joined and
+// put a paper on the shelf) and "Reading group" (Ada's; its invite link is
+// opened by each run).
+async function seedSpaces() {
+  const reg = await fetch(B + '/api/auth/register/nopasskey', {
+    method: 'POST', headers: { Origin: B, 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: 'Ada Lovelace' }),
+  });
+  const ada = reg.headers.getSetCookie().join(';').match(/__Host-wa_session=([^;]+)/)[1];
+  const bytes = readFileSync(process.env.E2E_FIXTURE2);
+  const paper = createHash('sha256').update(bytes).digest('hex');
+  await call(ada, 'PUT', '/api/vault/files/' + paper, bytes, true);
+  const journal = await call(token, 'POST', '/api/spaces', { name: 'Journal club' });
+  const { code } = await call(token, 'POST', `/api/spaces/${journal.id}/invite`);
+  await call(ada, 'POST', `/api/invites/${code}/join`);
+  await call(ada, 'POST', `/api/spaces/${journal.id}/push`, { posts: [{
+    id: paper, kind: 'paper', updatedAt: Date.now(), deleted: false,
+    data: { title: 'Variance of a Dot Product', authors: 'A. Lovelace', filename: 'variance.pdf', pages: 3, size: bytes.length,
+      note: 'Short and clear. Section 2 is the part we discuss on Friday.' },
+  }] });
+  const reading = await call(ada, 'POST', '/api/spaces', { name: 'Reading group' });
+  const invite = await call(ada, 'POST', `/api/spaces/${reading.id}/invite`);
+  return { readingCode: invite.code, paper };
+}
+const seeded = await seedSpaces();
+const runs = Object.keys(DEVICES).filter(d => !only.length || only.includes(d));
+let shared = false;
 
 let failures = 0;
 const check = (name, ok, extra = '') => {
@@ -41,8 +83,21 @@ for (const [device, opts] of Object.entries(DEVICES)) {
   if (only.length && !only.includes(device)) continue;
   for (const theme of ['light', 'dark']) {
     // A stored profile: WebKit cannot keep PDFs (blobs) in IndexedDB in a throwaway one.
-    const ctx = await webkit.launchPersistentContext(mkdtempSync(join(tmpdir(), 'why-layout-')), { ...opts, colorScheme: theme });
+    const ctx = await engine.launchPersistentContext(mkdtempSync(join(tmpdir(), 'why-layout-')), { ...opts, ...engineOpts, colorScheme: theme });
     await ctx.addInitScript(kit);
+    // E2E_CDN_DIR: serve cdn.jsdelivr.net/npm/<pkg>@<ver>/<path> from <dir>/<pkg>@<ver>/<path>
+    // (unpacked npm tarballs), for machines whose network blocks the CDN.
+    if (process.env.E2E_CDN_DIR) {
+      await ctx.route('https://cdn.jsdelivr.net/npm/**', route => {
+        const path = decodeURIComponent(new URL(route.request().url()).pathname.slice('/npm/'.length));
+        const type = /\.m?js$/.test(path) ? 'text/javascript' : /\.css$/.test(path) ? 'text/css' : /\.woff2$/.test(path) ? 'font/woff2' : 'application/octet-stream';
+        try {
+          return route.fulfill({ body: readFileSync(join(process.env.E2E_CDN_DIR, path)), headers: { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' } });
+        } catch {
+          return route.fulfill({ status: 404, body: 'not mirrored' });
+        }
+      });
+    }
     // WebKit will not store a Secure cookie for http://localhost, so the session goes on each API call.
     // It also hides a Blob body from the proxy; the only PUT with one is the fixture upload.
     await ctx.route(B + '/api/**', async route => route.fulfill({ response: await route.fetch({ postData: route.request().postDataBuffer() ?? (route.request().method() === 'PUT' ? readFileSync(FIXTURE) : undefined), headers: { ...route.request().headers(), cookie: '__Host-wa_session=' + token } }) }));
@@ -116,7 +171,66 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       await page.waitForSelector('#doc-list .side-item');
       await screen('library');
 
-      await page.click('#doc-list .side-item');
+      // Spaces: a group's shared paper library. Early in the walk, so a stuck
+      // paper step elsewhere does not hide them.
+      await page.click('#space-list a:has-text("Journal club")');
+      await page.waitForSelector('.shelf-item');
+      await screen('space');
+      await page.click('#space-add');
+      await page.waitForSelector('#dialog[open] .share-form');
+      await screen('space-add');
+      if (!shared) {
+        await page.check('#dialog .share-list input');
+        await page.fill('#dialog textarea', 'The derivation we read last week.');
+        await page.click('#dialog button[value="ok"]');
+        shared = true;
+      } else {
+        await page.keyboard.press('Escape');
+      }
+      const shelf = await page.waitForFunction(() => document.querySelectorAll('.shelf-item').length === 2, null, { timeout: 5000 }).then(() => true, () => false);
+      check(`${tag} space: both papers on the shelf`, shelf);
+      await page.click('#space-invite');
+      await page.waitForSelector('#dialog[open] .invite-form');
+      const link = await page.inputValue('#dialog .invite-link');
+      check(`${tag} space: the owner gets an invite link`, /#join=[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(link), link);
+      await screen('space-invite');
+      await page.keyboard.press('Escape');
+      await page.click('#space-settings');
+      await page.waitForSelector('#dialog[open] .member-row');
+      await screen('space-members');
+      await page.keyboard.press('Escape');
+
+      await page.goto(B + '/reader#join=' + seeded.readingCode);
+      await page.waitForSelector('.join-card');
+      await screen('join');
+      const lastRun = device === runs[runs.length - 1] && theme === 'dark';
+      // Joining happens once, on the last run: once a member, the link goes straight to the space.
+      if (lastRun) {
+        await page.click('.join-card button:text-is("Join")');
+        const inSpace = await page.waitForFunction(() => document.querySelector('.space-head h2')?.textContent === 'Reading group', null, { timeout: 5000 }).then(() => true, () => false);
+        check(`${tag} join: an invite link joins the space`, inSpace);
+        await screen('joined');
+      } else {
+        await page.click('.join-card button:text-is("Not now")');
+        await page.waitForSelector('#view-empty:not(.hidden)');
+      }
+
+      if (lastRun) {
+        // Adding Ada's paper downloads her copy into this library and opens it.
+        await openSidebar();
+        await page.click('#space-list a:has-text("Journal club")');
+        await page.click(`.shelf-item[data-paper="${seeded.paper}"] .shelf-open`);
+        const opened = await page.waitForSelector('#view-doc:not(.hidden) .pdf-page[data-page="1"] .textLayer span', { timeout: 15000 }).then(() => true, () => false);
+        const title = await page.evaluate(id => location.hash === '#doc=' + id && document.querySelector('#view-title').textContent, seeded.paper);
+        check(`${tag} space: a shelf paper is added to my library and opens`, opened && title === 'Variance of a Dot Product', String(title));
+      }
+
+      await page.goto(B + '/reader');
+      await page.waitForFunction(() => document.querySelector('#sync-status').dataset.state === 'synced');
+      await openSidebar();
+
+      // The fixture by name: the last run also adds a paper from a space.
+      await page.click('#doc-list .side-item:has-text("Scaled Dot-Product")');
       await page.waitForSelector('.pdf-page[data-page="1"] .textLayer span');
       await screen('paper');
       const fit = await page.evaluate(() => {

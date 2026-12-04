@@ -104,6 +104,8 @@
             <button class="tool" data-tool="eraser" title="Eraser (E)">Erase</button>
             <button class="tool" data-tool="lasso" title="Lasso: select ink to move, resize or delete (L)">Lasso</button>
             <button class="tool" data-tool="region" title="Region: drag around an equation or figure (R)">Region</button>
+            <!-- Phones: the top row is full, so Graph sits at the end of the tools. -->
+            <button class="tool phone-only" id="open-graph-phone" title="Graphing calculator: plot any function">Graph</button>
           </div>
           <div class="tool-group" id="color-group"></div>
           <button class="btn-small hidden" id="clear-page" title="Remove all pen and highlighter ink on this page (text highlights stay)">Clear ink</button>
@@ -121,6 +123,7 @@
             </div>
           </div>
           <div class="tool-group tool-group-end">
+            <button class="btn-small" id="open-graph" title="Graphing calculator: plot any function">Graph</button>
             <button class="btn-small" id="toggle-contents" title="Chapters and sections">Contents</button>
             <button class="btn-small" id="toggle-notebook" title="Paper notebook beside the PDF">Notebook</button>
             <button class="btn-small" id="toggle-panel" title="Marks, tasks and linked notes">Marks</button>

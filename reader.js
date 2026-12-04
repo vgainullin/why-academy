@@ -30,6 +30,7 @@ import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
 import { explainPassage, answerFollowUp, equationToLatex, draftCard, friendlyError } from './lib/vault/ai.js';
 import { newSrs, previewReview, GRADES } from './lib/vault/srs.js';
 import { History } from './lib/vault/history.js';
+import { openGraph } from './lib/vault/plot.js';
 import { exportAnnotatedPdf, deliverPdf } from './lib/vault/export.js';
 
 const $ = sel => document.querySelector(sel);
@@ -1345,12 +1346,12 @@ function rangeTarget(range, text) {
 
 const ACTIONS = {
   selection: ['highlight', 'explain', 'comment', 'card'],
-  region: ['explain', 'comment', 'eqcard'],
+  region: ['explain', 'plot', 'comment', 'eqcard'],
   anno: ['thread', 'explain', 'comment', 'card', 'delete'],
 };
 const ACTION_LABELS = {
   highlight: 'Highlight', comment: 'Comment', card: 'Card', explain: 'Explain', eqcard: 'Equation card',
-  delete: 'Delete', thread: 'Explanation',
+  delete: 'Delete', thread: 'Explanation', plot: 'Plot',
 };
 
 function showActions(target) {
@@ -1365,7 +1366,7 @@ function showActions(target) {
   }
   // A saved region keeps the equation card it had when new.
   const isSavedRegion = target.kind === 'anno' && target.anno.data.type === 'region';
-  for (const act of isSavedRegion ? ['thread', 'explain', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
+  for (const act of isSavedRegion ? ['thread', 'explain', 'plot', 'comment', 'eqcard', 'delete'] : ACTIONS[target.kind]) {
     // One thread per mark: Explanation opens it, so a mark has one or the other.
     if (target.kind === 'anno' && act === (threadFor(target.anno.id) ? 'explain' : 'thread')) continue;
     const b = document.createElement('button');
@@ -1518,6 +1519,47 @@ function docTitle() {
   return d ? d.data.title : '';
 }
 
+// Plot: the region's equation in the graph sheet. Its LaTeX is read first
+// if the region has none yet; the graph's lines, sliders and view are kept
+// on the mark, so it opens again as it was left.
+async function plotRegion(p) {
+  let latex = p.anno.data.latex || '';
+  if (!latex) {
+    try {
+      toast('Reading the equation…');
+      latex = await equationToLatex(await withPaper(p.anno.data.docId, v => v.regionImage(p.anno.data.page, p.anno.data.rects[0])));
+      $('#toast').classList.add('hidden');
+    } catch (e) {
+      // No AI backend, or it failed: an empty graph to type into still helps.
+      toast('Could not read the equation, so type it into the graph. ' + friendlyError(e), true);
+    }
+  }
+  const anno = await commitAnno(p, latex && latex !== p.anno.data.latex ? { latex } : {});
+  const id = anno.id;
+  openGraph({
+    title: `${docTitle() || 'Paper'}, p. ${anno.data.page}`,
+    sourceTex: latex,
+    saved: anno.data.plot,
+    onSave: plot => store.get(id) && store.update(id, { plot }).catch(e => console.warn('Could not keep the graph', e)),
+  });
+}
+
+// The Graph button: a blank graph, kept in this browser between visits.
+function openBlankGraph() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem('reader.graph') || 'null');
+  } catch { /* private mode or bad JSON: start empty */ }
+  openGraph({
+    saved,
+    onSave: s => {
+      try {
+        localStorage.setItem('reader.graph', JSON.stringify(s));
+      } catch { /* storage full or blocked */ }
+    },
+  });
+}
+
 // Everything one action writes (mark, task, card) undoes as one step.
 function runAction(act) {
   return undoHistory.batch(ACTION_LABELS[act] || act, () => runActionNow(act));
@@ -1558,6 +1600,8 @@ async function runActionNow(act) {
     if (text !== null) await commitAnno(p, { comment: text });
   } else if (act === 'card' || act === 'eqcard') {
     await cardDialog(p, act === 'eqcard' || isRegion);
+  } else if (act === 'plot') {
+    await plotRegion(p);
   } else if (act === 'explain') {
     // A region dragged over a marked one reuses that mark and so its thread.
     const t = p.saved && threadFor(p.anno.id);
@@ -3156,6 +3200,8 @@ function wire() {
   $('#doc-thread').addEventListener('scroll', e => {
     if (Math.abs(e.currentTarget.scrollTop - threadTop) > 2) threadFollow = false;
   }, { passive: true });
+  $('#open-graph').addEventListener('click', openBlankGraph);
+  $('#open-graph-phone').addEventListener('click', openBlankGraph);
   $('#toggle-notebook').addEventListener('click', () => {
     state.notebookOpen = !state.notebookOpen;
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');

@@ -1101,3 +1101,90 @@ a.wl-trashed { text-decoration: line-through; }
 .doc-thread .explain-card { border: none; padding: 0; background: none; }
 .thread-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .anno-mark.anno-open { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ── Graph sheet (lib/vault/plot.js) ── */
+
+#open-graph-phone { display: none; }
+@media (max-width: 600px) {
+  #open-graph { display: none; }
+  #open-graph-phone { display: inline-block; }
+}
+
+.graph-sheet {
+  --graph-bg: #ffffff;
+  --graph-minor: rgba(100, 116, 139, 0.12);
+  --graph-major: rgba(100, 116, 139, 0.32);
+  position: fixed; z-index: 60;
+  top: calc(var(--header-h) + env(safe-area-inset-top)); right: 0; bottom: 0;
+  width: min(560px, 48vw);
+  display: flex; flex-direction: column;
+  background: var(--block-bg); color: var(--fg);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+}
+.graph-head {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--border); flex: none;
+}
+.graph-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.95rem; }
+.graph-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.graph-plot { position: relative; flex: 1 1 58%; min-height: 220px; overflow: hidden; touch-action: none; }
+.graph-canvas { display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+.graph-zoom { position: absolute; right: 8px; top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.graph-zoom .icon-btn { background: var(--block-bg); border: 1px solid var(--border); border-radius: 8px; width: 36px; height: 36px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+.graph-side {
+  flex: 1 1 42%; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  border-top: 1px solid var(--border); padding: 8px 10px calc(12px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 6px;
+}
+.graph-source { flex: none; padding: 4px 6px 8px; border-bottom: 1px dashed var(--border); overflow-x: auto; overflow-y: hidden; }
+.graph-source .katex-display { margin: 4px 0; }
+.graph-source-label { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.graph-list { flex: none; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.graph-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.graph-dot {
+  flex: none; width: 22px; height: 22px; margin-top: 9px; border-radius: 50%; cursor: pointer;
+  background: var(--c); border: 3px solid var(--c);
+}
+.graph-dot.off { background: transparent; }
+.graph-dot.none { visibility: hidden; }
+.graph-row-main { flex: 1; min-width: 0; }
+.graph-input {
+  width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--fg); font: 15px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.graph-input:focus { outline: none; border-color: var(--accent, #2563eb); background: var(--bg, transparent); }
+.graph-row.error .graph-input { border-color: #f59e0b; }
+.graph-preview { min-height: 1.2em; padding: 0 10px 2px; font-size: 0.95rem; overflow-x: auto; overflow-y: hidden; }
+.graph-error { color: #b45309; font-size: 0.85rem; }
+.graph-value { color: var(--muted); }
+.graph-axis-label { margin-left: 10px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+.graph-axis { font-size: 0.85rem; padding: 0 4px; min-height: 0; }
+.graph-remove { flex: none; opacity: 0.55; margin-top: 4px; }
+.graph-remove:hover { opacity: 1; }
+.graph-add { flex: none; align-self: flex-start; margin-top: 2px; }
+.graph-sliders { flex: none; display: flex; flex-direction: column; gap: 6px; }
+.graph-sliders-head { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 6px; }
+.graph-slider { display: grid; grid-template-columns: 3.2em 1fr 5.5em; align-items: center; gap: 8px; }
+.graph-slider-name { text-align: right; }
+.graph-slider input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--accent, #2563eb); }
+.graph-slider-num { width: 100%; box-sizing: border-box; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--fg); }
+
+/* Phones and narrow windows: a sheet from the bottom, graph on top. */
+@media (max-width: 700px) {
+  .graph-sheet {
+    top: auto; left: 0; width: auto; height: min(82dvh, calc(100dvh - var(--header-h) - env(safe-area-inset-top)));
+    border-left: none; border-top: 1px solid var(--border); border-radius: 14px 14px 0 0;
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.18);
+  }
+  .graph-plot { flex-basis: 55%; min-height: 200px; }
+  .graph-input { font-size: 16px !important; min-height: 40px; }
+}
+
+[data-theme="dark"] .graph-sheet {
+  --graph-bg: #111418;
+  --graph-minor: rgba(148, 163, 184, 0.1);
+  --graph-major: rgba(148, 163, 184, 0.26);
+}
+[data-theme="dark"] .graph-zoom .icon-btn { background: #1f2937; }
+[data-theme="dark"] .graph-error { color: #fbbf24; }

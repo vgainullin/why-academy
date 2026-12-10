@@ -17,11 +17,8 @@ const OUT = process.env.E2E_OUT || '.';
 if (!B || !token || !FIXTURE) throw new Error('Run through scripts/e2e_reader.sh');
 const kit = `const __WA_CONFIG = ${JSON.stringify({ token, origin: B, openrouterKey: 'sk-or-test' })};\n` + readFileSync(ROOT + 'scripts/feature_test/testkit.js', 'utf8');
 
-// Secondary actions sit behind More until it is opened.
 async function clickAction(page, label) {
-  const btn = page.locator(`#action-bar .action-btn:text-is("${label}")`);
-  if (!(await btn.isVisible())) await page.click('#action-bar .more-toggle');
-  await btn.click();
+  await page.locator(`#action-bar .action-btn:text-is("${label}")`).click();
 }
 
 const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, headless: true } : { channel: 'chrome', headless: true });
@@ -33,6 +30,7 @@ await ctx.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIter
 let slowDraft = false;
 let streamed = 0;
 let failExplain = true;
+let lastExplain = '';
 await ctx.route('https://openrouter.ai/**', async route => {
   const body = JSON.parse(route.request().postData());
   const last = body.messages[body.messages.length - 1].content;
@@ -40,6 +38,7 @@ await ctx.route('https://openrouter.ai/**', async route => {
   if (text.startsWith('The image contains handwritten mathematics')) {
     return route.fulfill({ status: 401, json: { error: { message: 'No auth credentials found' } } });
   }
+  if (text.includes('not yet understood')) lastExplain = text;
   if (text.includes('not yet understood') && failExplain) {
     failExplain = false;
     return route.fulfill({ status: 500, body: 'upstream overloaded' });
@@ -51,6 +50,11 @@ await ctx.route('https://openrouter.ai/**', async route => {
     reply = 'FRONT:\nDrafted question?\nBACK:\nDrafted answer.';
   } else if (text.includes('FRONT:')) reply = 'FRONT:\nWhy is $\\operatorname{Var}(q \\cdot k / \\sqrt{d_k}) = 1$ with $\\delta_{ij}$?\nBACK:\nVar scales by $1/d_k$.';
   else if (text.includes('not yet understood')) reply = '1. **In plain terms** - saturation.';
+  else if (text === 'Why does it saturate?') {
+    // A follow-up carries the marked part, the explanation, then the question.
+    const roles = body.messages.map(m => m.role).join(' ');
+    reply = roles === 'system user assistant user' && body.messages[2].content.includes('In plain terms') ? 'Large logits flatten the gradient.' : 'BAD THREAD ' + roles;
+  }
   if (body.stream) {
     // Server-sent events, in pieces, like OpenRouter.
     const pieces = reply.match(/.{1,6}/gs) || [''];
@@ -149,8 +153,15 @@ try {
   const sel = await page.evaluate(() => __wa.selectText(1, 'softmax saturates, and gradients vanish'));
   check('kit selects across text runs', sel.includes('gradients vanish'), JSON.stringify(sel));
   await page.waitForSelector('#action-bar:not(.hidden)');
+  const menu = (await page.locator('#action-bar .action-btn').allTextContents()).join('|');
   await clickAction(page, 'Explain');
+  // Explain asks what to explain first; the request carries the question, the passage and where it is, not the whole paper.
+  await page.fill('dialog textarea', 'Why do gradients vanish here?');
+  await page.click('dialog button[value="ok"]');
   await page.waitForSelector('#toast.error');
+  check('explain sends the question, the passage and its page, not the whole paper',
+    lastExplain.includes('Why do gradients vanish here?') && /<passage>[\s\S]*gradients vanish/.test(lastExplain) && lastExplain.includes('It is on page 1 of 3.') && !lastExplain.includes('Glorot and Bengio'), lastExplain.slice(0, 300));
+  check('selection menu is Highlight, Explain, Comment, Card', menu === 'Highlight|Explain|Comment|Card', menu);
   await wait(300);
   await page.click('#toggle-panel');
   await page.waitForSelector('#panel .tag-unclear');
@@ -158,18 +169,6 @@ try {
   await page.click('#panel [data-filter="unclear"]');
   check('filter shows unclear marks', (await page.locator('#panel .mark').count()) === 1);
   await page.click('#panel .panel-close');
-
-  // Question with context
-  await page.fill('#page-input', '3');
-  await page.dispatchEvent('#page-input', 'change');
-  await wait(800);
-  await page.evaluate(() => __wa.selectText(3, 'does the argument still hold when q and k are correlated'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Question');
-  await page.waitForSelector('dialog[open] .dialog-context');
-  check('question dialog shows the passage', (await page.textContent('dialog .dialog-context')).includes('correlated'));
-  await page.fill('dialog textarea', 'Does it hold after training?');
-  await page.click('dialog button[value="ok"]');
 
   // equation LaTeX tidy
   await page.click('.tool[data-tool="region"]');
@@ -233,7 +232,7 @@ try {
   // (dialogs) close on navigation
   await page.evaluate(() => __wa.selectText(2, 'little gradient reaches'));
   await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Question');
+  await clickAction(page, 'Comment');
   await page.waitForSelector('dialog[open]');
   await page.evaluate(() => { location.hash = '#study'; });
   await wait(500);
@@ -275,7 +274,7 @@ try {
   await wait(400);
   const tb = await page.evaluate(() => ({ w: document.querySelector('.doc-toolbar').clientWidth, vw: innerWidth }));
   check('panel overlays in portrait (toolbar keeps full width)', tb.w >= tb.vw - 2, JSON.stringify(tb));
-  const reachable = await page.evaluate(() => ['#toggle-panel', '#toggle-contents', '#open-brief', '#zoom-in'].map(sel => {
+  const reachable = await page.evaluate(() => ['#toggle-panel', '#toggle-contents', '#zoom-in'].map(sel => {
     const b = document.querySelector(sel).getBoundingClientRect();
     if (!b.width) return 'ok'; // hidden on touch screens (pinch zooms)
     const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
@@ -318,39 +317,22 @@ try {
   await page.click('.task-row [data-gen]');
   await page.waitForSelector('.explain-card', { timeout: 15000 });
   check('explain retried from Study without leaving it', (await page.evaluate(() => location.hash)) === '#study');
+  await page.fill('.explain-card .followup-form input', 'Why does it saturate?');
+  await page.press('.explain-card .followup-form input', 'Enter');
+  await page.waitForFunction(() => /flatten the gradient/.test(document.querySelector('.explain-card .followup')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+  const thread = await page.locator('.explain-card .followups').textContent();
+  check('follow-up question answered under the explanation', /Why does it saturate\?/.test(thread) && /flatten the gradient/.test(thread), thread);
+  check('follow-up box is empty and usable again', (await page.inputValue('.explain-card .followup-form input')) === '' && await page.isEnabled('.explain-card .followup-form input'));
+  await shot('followup');
   await page.click('.explain-card [data-act="note"]');
   await page.fill('dialog input', 'Saturation');
   await page.click('dialog button[value="ok"]');
   await wait(500);
   check('Save as note keeps the explanation to read', (await page.locator('.explain-card').count()) === 1);
 
-  // Brief
   const docId = (await page.evaluate(() => __wa.serverItems('doc')))[0].id;
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body h2');
-  const headings = await page.locator('.brief-body h2').allTextContents();
-  check('brief has its sections', headings.some(h => h.startsWith('Questions')) && headings.some(h => h.startsWith('Not clear')) && headings.some(h => h.startsWith('Key equations')), headings.join(' | '));
-  check('brief question shows its passage', (await page.textContent('.brief-body')).includes('correlated'));
-  await shot('brief');
-
-  // page links in the Brief land visibly with the notebook open
-  await page.goto(B + '/reader#doc=' + docId);
-  await page.waitForSelector('.pdf-page .textLayer span');
-  if (!(await page.evaluate(() => document.querySelector('#toggle-notebook').classList.contains('active')))) await page.click('#toggle-notebook');
-  await page.waitForSelector('#doc-notebook .note-title');
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body a.wl-anno');
-  await page.locator('.brief-body a.wl-anno', { hasText: 'p. 2' }).first().click();
-  await page.waitForSelector('.pdf-page .textLayer span');
-  await wait(1800);
-  check('brief link jumps visibly with the notebook open', (await visibleAt('.anno-mark.flash')) === 'visible', await visibleAt('.anno-mark.flash'));
-  await shot('jump-notebook');
-  await page.click('#toggle-notebook');
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body h2');
 
   // New note + reload leaves nothing
-  const notesBefore = (await page.evaluate(() => __wa.serverItems('note'))).filter(n => !n.deleted).length;
   const openSidebar = async () => {
     if (await page.evaluate(() => document.body.classList.contains('sidebar-closed'))) await page.click('#sidebar-toggle');
   };
@@ -524,32 +506,6 @@ try {
   check('eraser erases a plain highlight', m4 === m0, `${m3} -> ${m4}`);
   await page.click('.tool[data-tool="select"]');
 
-  // Explain on a passage marked Understood flags it Not clear yet again
-  await page.evaluate(() => __wa.selectText(1, 'keys K and values V'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Not clear yet');
-  await wait(400);
-  const tapMark = async () => {
-    const pt = await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.pdf-page[data-page="1"] .anno-highlight')].pop();
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await page.mouse.click(pt.x, pt.y);
-    await page.waitForSelector('#action-bar:not(.hidden)');
-  };
-  await tapMark();
-  await clickAction(page, 'Understood');
-  await wait(400);
-  await tapMark();
-  await clickAction(page, 'Explain');
-  let reflagged;
-  for (let i = 0; i < 20 && reflagged !== 'unclear'; i++) {
-    await wait(500);
-    reflagged = await page.evaluate(async () => (await __wa.serverItems('anno')).find(a => !a.deleted && /keys K\s*and values V/.test(a.data.quote))?.data.status);
-  }
-  check('explain re-flags an understood passage as not clear', reflagged === 'unclear', String(reflagged));
-
   // Pinch zoom (trackpad pinch arrives as ctrl+wheel) zooms the page only
   const w0z = await page.evaluate(() => document.querySelector('.pdf-page').getBoundingClientRect().width);
   const box = await page.locator('#pdf-scroll').boundingBox();
@@ -720,16 +676,6 @@ try {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
-  // Pin a passage to the Brief
-  await page.evaluate(() => __wa.selectText(1, 'It is easy to overlook'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Add to Brief');
-  await wait(400);
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body h2');
-  const briefHeads = await page.locator('.brief-body h2').allTextContents();
-  check('pinned passages and explained points appear in the Brief', briefHeads.some(h => h.startsWith('Key passages')) && (await page.textContent('.brief-body')).includes('It is easy to overlook'), briefHeads.join(' | '));
-
   // Search hit on an explanation opens it in Study
   await library();
   await page.fill('#search', 'In plain terms');
@@ -743,32 +689,6 @@ try {
     box.value = '';
     box.dispatchEvent(new Event('input'));
   });
-
-  // Deleting a mark keeps the passage on its follow-up
-  await page.evaluate(id => { location.hash = '#doc=' + id + '&p=1'; }, docId);
-  await page.waitForSelector('#view-doc:not(.hidden) .pdf-page[data-page="1"] .textLayer span');
-  await page.click('.tool[data-tool="select"]');
-  await page.evaluate(() => __wa.selectText(1, 'weighted sum of the values'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Follow-up');
-  await page.fill('dialog textarea', 'Check the weighting');
-  await page.click('dialog button[value="ok"]');
-  await wait(500);
-  const fuPt = await page.evaluate(() => {
-    const els = [...document.querySelectorAll('.pdf-page[data-page="1"] .anno-highlight')];
-    const el = els.find(e => e.getBoundingClientRect().width > 0 && e.dataset.anno);
-    const all = els.map(e => e.getBoundingClientRect());
-    const r = all.sort((a, b) => b.top - a.top)[0];
-    return { x: r.left + 6, y: r.top + r.height / 2 };
-  });
-  await page.mouse.click(fuPt.x, fuPt.y);
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Delete');
-  await wait(600);
-  await page.goto(B + '/reader#study');
-  await page.waitForSelector('.task-row');
-  const orphan = page.locator('.task-row', { hasText: 'Check the weighting' });
-  check('a follow-up keeps its passage after the mark is deleted', (await orphan.locator('.task-quote').textContent().catch(() => '')).includes('weighted sum') && (await orphan.locator('.source').textContent()).includes('p. 1'));
 
   // Resize the notebook with the handle
   await page.goto(B + '/reader#doc=' + docId);
@@ -896,10 +816,11 @@ try {
   // Export the annotated PDF
   await page.evaluate(() => { navigator.canShare = undefined; });
   const dl = page.waitForEvent('download', { timeout: 20000 });
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('#brief-export');
-  await page.click('#brief-export');
+  await library();
+  await page.locator(`#doc-list .side-row:has(a[href="#doc=${docId}"]) .side-more`).click();
+  await page.click('dialog [data-export]');
   const download = await dl;
+  if (await page.evaluate(() => document.querySelector('#dialog').open)) await page.click('dialog button[value="cancel"]');
   await download.saveAs(`${OUT}/annotated.pdf`);
   const path = `${OUT}/annotated.pdf`;
   const { readFileSync: rf, statSync } = await import('node:fs');
@@ -922,25 +843,6 @@ try {
   await page.evaluate(id => { location.hash = '#doc=' + id; }, plainIdForTrash);
   await wait(500);
   check('link to a trashed paper stays put and offers Restore', (await page.evaluate(() => location.hash)) === '#study' && (await page.locator('#toast .toast-action').textContent()) === 'Restore');
-
-  // Enter saves a follow-up; Not clear yet section in Study
-  await page.goto(B + '/reader#doc=' + docId + '&p=2');
-  await page.waitForSelector('.pdf-page[data-page="2"] .textLayer span');
-  await page.click('.tool[data-tool="select"]');
-  await page.evaluate(() => __wa.selectText(2, 'Dividing by sqrt(d_k) restores'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Follow-up');
-  await page.fill('dialog textarea', 'Saved with Enter');
-  await page.keyboard.press('Enter');
-  await wait(300);
-  check('Enter saves a follow-up', !(await page.evaluate(() => document.querySelector('#dialog').open)));
-  await page.evaluate(() => __wa.selectText(2, 'Each term q_i k_i has mean 0'));
-  await page.waitForSelector('#action-bar:not(.hidden)');
-  await clickAction(page, 'Not clear yet');
-  await wait(400);
-  await page.goto(B + '/reader#study');
-  await page.waitForSelector('.study');
-  check('Study lists passages not clear yet', (await page.locator('#study-unclear .task-row').count()) >= 1);
 
   // A [[link]] to a paper in Recently deleted offers Restore, never a stray note
   // (restore the binned copy, give it a unique title, bin it again)
@@ -1065,27 +967,6 @@ try {
   await page.waitForSelector('#panel .mark-region', { timeout: 8000 }).catch(() => {});
   check('a region without LaTeX shows its picture in Marks', (await page.locator('#panel .mark-region').count()) >= 1);
   await page.click('#panel .panel-close');
-
-  // Card questions in the Brief
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body h2');
-  check('the Brief lists card questions', (await page.locator('.brief-body h2').allTextContents()).some(h => h.startsWith('Card questions')));
-
-  // Brief sections can be switched off; authors can be edited
-  await page.locator('.brief-chip', { hasText: 'Card questions' }).click();
-  await wait(300);
-  const headsNow = await page.locator('.brief-body h2').allTextContents();
-  check('a Brief section can be switched off', !headsNow.some(h => h.startsWith('Card questions')), headsNow.join(' | '));
-  await page.locator('.brief-chip', { hasText: 'Card questions' }).click();
-  await library();
-  await page.locator(`#doc-list .side-row:has(a[href="#doc=${docId}"]) .side-more`).click();
-  await page.fill('dialog [name=authors]', 'A. Tester and B. Reader');
-  await page.click('dialog button[value="ok"]');
-  await page.goto(B + '/reader#brief=' + docId);
-  await page.waitForSelector('.brief-body h2');
-  await wait(1500);
-  const authorsNow = await page.evaluate(async id => (await __wa.serverItems('doc')).find(d => d.id === id)?.data.authors, docId);
-  check('edited authors show in the Brief', (await page.textContent('.brief-body')).includes('A. Tester and B. Reader'), `server authors "${authorsNow}", brief starts "${(await page.textContent('.brief-body')).slice(0, 120)}"`);
 
   // One eraser pass over ink and a highlight is one undo step
   await page.goto(B + '/reader#doc=' + docId + '&p=3');

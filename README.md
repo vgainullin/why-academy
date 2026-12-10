@@ -70,6 +70,25 @@ npm run dev            # http://localhost:8787
 
 See [worker/README.md](worker/README.md) for the account model and deployment.
 
+### Optional: Claude on your own machine as the AI backend
+
+Instead of OpenRouter, the site can send AI calls to the `claude` CLI on a machine you own (it uses that machine's Claude login). `scripts/claude_bridge.mjs` is an OpenAI-style endpoint in front of the CLI: plain completions only, no tools, and every request needs a bearer token.
+
+```bash
+BRIDGE_TOKEN=$(openssl rand -hex 32) node scripts/claude_bridge.mjs   # http://127.0.0.1:8791
+cloudflared tunnel --url http://127.0.0.1:8791                        # prints a public https URL
+```
+
+In Settings choose "Own endpoint", set Endpoint to `<tunnel URL>/v1/chat/completions`, Model to `sonnet`, `opus` or `haiku` (anything else means `sonnet`), and paste the token. Sites other than the deployed one need their origin in `BRIDGE_ORIGINS` (comma-separated).
+
+A quick tunnel gets a new URL each time it starts. For an address that survives restarts, let the site forward to it:
+
+1. Put the token's hash in `worker/wrangler.toml` as `BRIDGE_TOKEN_SHA256` (`printf %s "$BRIDGE_TOKEN" | sha256sum`) and deploy.
+2. Start cloudflared with `--metrics 127.0.0.1:8792` and the bridge with `BRIDGE_REGISTER_URL=https://<site>/api/bridge/register` and `BRIDGE_TUNNEL_METRICS=http://127.0.0.1:8792`. The bridge then reports its current tunnel URL to the site every minute.
+3. In Settings use the Endpoint `https://<site>/api/bridge/v1/chat/completions`.
+
+The CLI's login can expire on a machine nobody uses interactively. `claude setup-token` makes a long-lived token for that case; give it to the bridge as `CLAUDE_CODE_OAUTH_TOKEN`.
+
 ### LLM feature testing
 
 `scripts/feature_test.sh` starts an isolated server (its own D1/R2 state, a seeded account, a fixture paper) and lets a headless Claude test a page in a real browser through Playwright MCP. The tester follows a charter (`.claude/skills/feature-test/charters/<area>.md`), checks results on the server as well as on screen, does an exploratory pass as the charter's persona, and writes a bug list with UX feedback. It has no shell or file tools, only the browser.

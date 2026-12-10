@@ -133,7 +133,7 @@ try:
 except Exception as e:
     valid = False
 valid`;
-                        const isValid = await pyodide.runPythonAsync(code);
+                        await pyodide.runPythonAsync(code);
                         // We do not fail hard on Sympy parse failures, identical to Python version ("Soft Fail")
                     }
                 }

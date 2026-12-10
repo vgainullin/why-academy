@@ -269,7 +269,7 @@
       <p class="settings-section-label">Handwriting transcription backend</p>
       <label class="settings-radio">
         <input type="radio" name="handwrite-backend" value="lmstudio">
-        <span>LM Studio (local)</span>
+        <span>Own endpoint (LM Studio, or Claude bridge)</span>
       </label>
       <label class="settings-radio">
         <input type="radio" name="handwrite-backend" value="openrouter">
@@ -285,6 +285,11 @@
           Model
           <input type="text" id="settings-lmstudio-model" placeholder="qwen2-vl-7b-instruct">
         </label>
+        <label>
+          Token (optional)
+          <input type="password" id="settings-lmstudio-token" placeholder="only for an endpoint that asks for one" autocomplete="off">
+        </label>
+        <p class="settings-hint">The token is stored only in this browser and sent only to the endpoint above.</p>
       </div>
 
       <div id="settings-openrouter" class="settings-group">

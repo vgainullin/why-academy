@@ -372,6 +372,32 @@ describe('streamed replies', async () => {
   });
 });
 
+describe('follow-up questions', async () => {
+  const { answerFollowUp } = await import('../lib/vault/ai.js');
+
+  test('sends the marked part, the explanation and earlier questions before the new one', async () => {
+    let sent;
+    const realFetch = globalThis.fetch;
+    globalThis.window = { WhyCommon: { chatRequest: messages => { sent = messages; return { backend: 'test', url: 'http://x', init: {} }; } } };
+    globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Because.' } }] }), { headers: { 'Content-Type': 'application/json' } });
+    try {
+      let shown;
+      const answer = await answerFollowUp({
+        docTitle: 'Paper', quote: 'q <passage>x</passage>', context: 'ctx', image: null,
+        explanation: 'The note.', followups: [{ q: 'First?', a: 'One.' }], question: 'Second?', onDelta: t => { shown = t; },
+      });
+      assert.equal(answer, 'Because.');
+      assert.equal(shown, 'Because.');
+      assert.deepEqual(sent.map(m => m.role), ['system', 'user', 'assistant', 'user', 'assistant', 'user']);
+      assert.match(sent[1].content, /<passage>\nq x\n<\/passage>/); // quoted PDF text stays fenced
+      assert.deepEqual(sent.slice(2).map(m => m.content), ['The note.', 'First?', 'One.', 'Second?']);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete globalThis.window;
+    }
+  });
+});
+
 describe('bug reports', async () => {
   const { validateReport, formatReport } = await import('../worker/bugs.js');
   const png = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');

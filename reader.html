@@ -118,7 +118,6 @@
           </div>
           <div class="tool-group tool-group-end">
             <button class="btn-small" id="toggle-contents" title="Chapters and sections">Contents</button>
-            <button class="btn-small" id="open-brief" title="Questions, open points and key equations for presenting">Brief</button>
             <button class="btn-small" id="toggle-notebook" title="Paper notebook beside the PDF">Notebook</button>
             <button class="btn-small" id="toggle-panel" title="Marks, tasks and linked notes">Marks</button>
           </div>
@@ -152,7 +151,6 @@
       </section>
 
       <section id="view-study" class="view view-study hidden"></section>
-      <section id="view-brief" class="view view-brief hidden"></section>
     </main>
 
     <aside id="panel" class="panel hidden" aria-label="Marks and links"></aside>
@@ -181,7 +179,7 @@
       <p class="settings-section-label">AI backend (handwriting, equations, explanations)</p>
       <label class="settings-radio">
         <input type="radio" name="handwrite-backend" value="lmstudio">
-        <span>LM Studio (local)</span>
+        <span>Own endpoint (LM Studio, or Claude bridge)</span>
       </label>
       <label class="settings-radio">
         <input type="radio" name="handwrite-backend" value="openrouter">
@@ -197,6 +195,11 @@
           Model
           <input type="text" id="settings-lmstudio-model" placeholder="qwen2-vl-7b-instruct">
         </label>
+        <label>
+          Token (optional)
+          <input type="password" id="settings-lmstudio-token" placeholder="only for an endpoint that asks for one" autocomplete="off">
+        </label>
+        <p class="settings-hint">The token is stored only in this browser and sent only to the endpoint above.</p>
       </div>
 
       <div id="settings-openrouter" class="settings-group">

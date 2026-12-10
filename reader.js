@@ -23,6 +23,7 @@ import {
   WIKILINK,
 } from './lib/vault/model.js';
 import { PdfView, readPdfInfo } from './lib/vault/pdf-view.js';
+import { TouchSelect, textParts } from './lib/vault/touch-select.js';
 import { NoteEditor, noteBackup } from './lib/vault/notes.js';
 import { renderMarkdown, escapeHtml } from './lib/vault/markdown.js';
 import { INK_COLORS, HIGHLIGHT_COLORS } from './lib/vault/ink.js';
@@ -46,6 +47,13 @@ const COLOR_NAMES = {
   '#fde047': 'Yellow', '#86efac': 'Green', '#f9a8d4': 'Pink', '#93c5fd': 'Blue',
 };
 const NARROW = matchMedia('(max-width: 900px)');
+// Set by the first Apple Pencil touch. With a Pencil, fingers scroll and the
+// Pencil draws; without one (a phone, a bare iPad) fingers draw with the
+// drawing tools and Select scrolls.
+const hasPen = () => localStorage.getItem('reader.pen') === '1';
+// Touch screens with no Pencil select text with our word-snapping handles (TouchSelect).
+const COARSE = matchMedia('(pointer: coarse)');
+const fingerSelects = () => COARSE.matches && !hasPen();
 // Up to iPad landscape: the library beside a paper (and its notebook) leaves
 // the page too little room, so opening a paper puts the library away.
 const CRAMPED = matchMedia('(max-width: 1279px)');
@@ -58,7 +66,7 @@ const state = {
   noteId: null,
   pdf: null,
   tool: {
-    tool: matchMedia('(pointer: coarse)').matches ? 'pen' : 'select',
+    tool: hasPen() ? 'pen' : 'select',
     color: INK_COLORS[0],
     hlColor: HIGHLIGHT_COLORS[0],
     // Pen and highlighter keep their own sizes, as in GoodNotes.
@@ -160,6 +168,7 @@ function relativeTime(t) {
 // ── Toast ──
 
 let toastTimer = null;
+let touchSel = { clear() {} }; // a TouchSelect once the page is set up
 // action: optional { label, run } shown as a button in the toast.
 function toast(msg, isError, action) {
   const el = $('#toast');
@@ -877,6 +886,7 @@ async function openDoc(docId, page, annoId, query) {
     state.panelFilter = 'all';
     $('#view-title').textContent = doc.data.title;
     const scroll = $('#pdf-scroll');
+    touchSel.clear();
     scroll.innerHTML = '<div class="loading">Loading PDF...</div>';
 
     let bytes;
@@ -894,6 +904,7 @@ async function openDoc(docId, page, annoId, query) {
 
     const view = new PdfView(scroll, {
       getTool,
+      fingersDraw: () => !hasPen(),
       onInkAdd: (p, stroke) => inkAdded(docId, p, stroke),
       onInkErase: (p, ids, gesture) => inkErased(docId, p, ids, 'Erase', gesture),
       onInkTransform: (p, before, after) => inkReplaced(docId, p, before, after),
@@ -924,6 +935,7 @@ async function openDoc(docId, page, annoId, query) {
     const zoomLabel = () => {
       const z = Math.round(view.zoom * 100);
       $('#zoom-fit').textContent = z === 100 ? 'Fit' : z + '%';
+      $('#view-doc').classList.toggle('zoomed', z !== 100);
       $('#zoom-fit').title = z === 100 ? 'Fit width' : `Zoom ${z}% of fit width: tap to fit`;
     };
     zoomLabel();
@@ -1268,12 +1280,34 @@ function wireSplitHandle() {
 function currentSelectionTarget() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const range = sel.getRangeAt(0);
+  return selectionTarget(sel.getRangeAt(0));
+}
+
+// A selection over a page break makes one mark on its first page that runs on
+// (data.more) to the next.
+function selectionTarget(range) {
+  const parts = textParts(range).map(({ range: r }) => {
+    const frag = r.cloneContents();
+    for (const br of frag.querySelectorAll('br')) br.replaceWith(' ');
+    return rangeTarget(r, frag.textContent);
+  }).filter(Boolean);
+  if (!parts.length) return null;
+  const [first, ...rest] = parts;
+  const last = parts[parts.length - 1];
+  return {
+    ...first,
+    quote: parts.map(t => t.quote).join(' ').slice(0, 20_000),
+    more: rest.length ? rest.map(t => ({ page: t.page, rects: t.rects })) : undefined,
+    anchor: rest.length ? { left: last.anchor.left, width: last.anchor.width, top: first.anchor.top, bottom: last.anchor.bottom } : first.anchor,
+  };
+}
+
+function rangeTarget(range, text) {
   const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
   const pageEl = startEl && startEl.closest('.pdf-page');
   if (!pageEl || !startEl.closest('.textLayer')) return null;
   // Capped at the vault's limit; a select-all highlight still works.
-  const quote = sel.toString().replace(/\s+/g, ' ').trim().slice(0, 20_000);
+  const quote = text.replace(/\s+/g, ' ').trim().slice(0, 20_000);
   if (!quote) return null;
   const box = pageEl.getBoundingClientRect();
   const rects = [...range.getClientRects()]
@@ -1379,6 +1413,12 @@ function positionBar(target) {
     const r = pageEl.getBoundingClientRect();
     anchor = { left: r.left + x * r.width, top: r.top + y * r.height, bottom: r.top + (y + h) * r.height, width: w * r.width };
   }
+  // Phones pin the bar above the tools (reader.css); it moves to the top when
+  // the selection is low, so it never covers the passage or its handles.
+  const scroll = $('#pdf-scroll').getBoundingClientRect();
+  const low = anchor.top - scroll.top > scroll.bottom - anchor.bottom;
+  bar.classList.toggle('at-top', low);
+  bar.style.setProperty('--bar-top', scroll.top + 8 + 'px');
   const bw = bar.offsetWidth, bh = bar.offsetHeight;
   // Below the selection: iPad shows its own copy/look-up menu above it.
   let top = anchor.bottom + 12;
@@ -1391,6 +1431,7 @@ function positionBar(target) {
 
 function hideActions() {
   $('#action-bar').classList.add('hidden');
+  if (state.target && state.target.kind === 'selection') touchSel.clear();
   state.target = null;
   if (state.pdf && state.pdf.zipped) state.pdf.closeZip();
 }
@@ -1417,6 +1458,7 @@ function pendingAnno(target) {
         page: target.page,
         type,
         rects: target.rects,
+        ...(target.more ? { more: target.more } : {}),
         quote: target.quote || '',
         color: type === 'region' ? '#2563eb' : state.tool.hlColor,
       },
@@ -1441,6 +1483,7 @@ async function commitAnno(p, patch = {}) {
   p.anno = await trackedPut('anno', p.anno.id, { ...p.anno.data, ...patch });
   p.saved = true;
   window.getSelection().removeAllRanges();
+  touchSel.clear();
   return p.anno;
 }
 
@@ -1532,6 +1575,7 @@ function askWhatToExplain(context) {
   return promptDialog('What do you want explained?', '', {
     multiline: true,
     enterSaves: true,
+    okLabel: 'Explain',
     context,
     placeholder: 'e.g. why does this step follow? (empty: explain the whole part)',
   });
@@ -1715,7 +1759,7 @@ function promptDialog(title, value = '', opts = {}) {
       ${opts.multiline ? '<textarea rows="4"></textarea>' : '<input type="text">'}
       <div class="dialog-actions">
         <button value="cancel" class="btn btn-secondary">Cancel</button>
-        <button value="ok" class="btn btn-primary">Save</button>
+        <button value="ok" class="btn btn-primary">${opts.okLabel || 'Save'}</button>
       </div>
     </form>`;
   dlg.querySelector('h3').textContent = title;
@@ -2763,9 +2807,6 @@ function wire() {
   renderDebugMode();
   if (window.WhyDebug) window.WhyDebug.onChange(renderDebugMode);
   $('#bug-btn').addEventListener('click', () => reportBug().catch(e => reportError('Bug report failed', e)));
-  const debugBox = $('#settings-debug');
-  debugBox.checked = !!(window.WhyDebug && window.WhyDebug.enabled());
-  debugBox.addEventListener('change', () => window.WhyDebug && window.WhyDebug.setEnabled(debugBox.checked));
   addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'B' || e.key === 'b') && window.WhyDebug && window.WhyDebug.enabled()) {
       e.preventDefault();
@@ -2892,8 +2933,32 @@ function wire() {
     }, 250);
   });
 
+  touchSel = new TouchSelect($('#pdf-scroll'), {
+    enabled: () => fingerSelects() && state.tool.tool === 'select',
+    canStartAt: (x, y) => !!state.pdf && !state.pdf.annoAt(x, y),
+    onChange: (range, { dragging }) => {
+      // The actions step aside while a handle moves.
+      if (dragging) return $('#action-bar').classList.add('hidden');
+      const t = range && selectionTarget(range);
+      if (!t) {
+        if (state.target && state.target.kind === 'selection') hideActions();
+        return;
+      }
+      // Below the end handle's knob, not over it.
+      t.anchor = { left: t.anchor.left, width: t.anchor.width, top: t.anchor.top - 24, bottom: t.anchor.bottom + 24 };
+      showActions(t);
+    },
+  });
+
   // Tap on a mark -> its actions. Clicks that end a pen stroke do not count.
   let lastPointer = 'mouse';
+  addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'pen') return;
+    localStorage.setItem('reader.pen', '1');
+    document.body.classList.remove('finger-select');
+  }, true);
+  document.body.classList.toggle('finger-select', fingerSelects());
+  COARSE.addEventListener('change', () => document.body.classList.toggle('finger-select', fingerSelects()));
   $('#pdf-scroll').addEventListener('pointerdown', e => { lastPointer = e.pointerType; }, true);
   $('#pdf-scroll').addEventListener('click', e => {
     if (!state.pdf || !window.getSelection().isCollapsed) return;

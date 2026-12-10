@@ -24,6 +24,8 @@ async function clickAction(page, label) {
 const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, headless: true } : { channel: 'chrome', headless: true });
 const ctx = await browser.newContext({ viewport: { width: 834, height: 1194 }, hasTouch: true, deviceScaleFactor: 2 });
 await ctx.addInitScript(kit);
+// An iPad that has seen its Pencil: fingers scroll, Pen is the starting tool.
+await ctx.addInitScript(() => localStorage.setItem('reader.pen', '1'));
 // Like iPad Safari (through 26.x): streams are not async-iterable. pdf.js's
 // modern build relies on it for text extraction.
 await ctx.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIterator]; });

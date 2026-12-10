@@ -133,6 +133,67 @@
       getSelection().addRange(r);
       return getSelection().toString();
     },
+    // Selects `text` the way a finger does on a phone (lib/vault/touch-select.js):
+    // a tap on its first word, then the end handle dragged to its last word (or
+    // to the last word of endText on endPage).
+    // Returns the number of highlighted lines (0: the tap opened a mark).
+    async fingerSelect(page, text, endPage = page, endText = text) {
+      // The first and last word of `text` on a page, as functions giving their rects now.
+      const find = (page, text) => {
+        const layer = document.querySelector(`.pdf-page[data-page="${page}"] .textLayer`);
+        if (!layer) throw new Error(`Text layer of page ${page} not rendered`);
+        const nodes = [];
+        const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+        let flat = '';
+        for (let node; (node = walker.nextNode());) {
+          nodes.push({ node, start: flat.length });
+          flat += node.data;
+        }
+        const ws = text.trim().split(/\s+/);
+        const m = new RegExp(ws.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')).exec(flat);
+        if (!m) throw new Error(`"${text}" not found on page ${page}`);
+        // An end offset on a run boundary belongs to the run before it.
+        const at = (o, end) => { let i = nodes.length - 1; while (i > 0 && (end ? nodes[i].start >= o : nodes[i].start > o)) i--; return [nodes[i].node, o - nodes[i].start]; };
+        const rectOf = (from, to) => () => {
+          const r = document.createRange();
+          r.setStart(...at(from));
+          r.setEnd(...at(to, true));
+          return r.getBoundingClientRect();
+        };
+        const end = m.index + m[0].length;
+        return { ws, node: at(m.index)[0], first: rectOf(m.index, m.index + ws[0].length), last: rectOf(end - ws[ws.length - 1].length, end) };
+      };
+      const from = find(page, text), to = find(endPage, endText);
+      const ws = from.ws;
+      // Both ends on screen and clear of the edges, where a drag scrolls.
+      const sc = document.querySelector('#pdf-scroll');
+      const span = to.last().bottom - from.first().top;
+      sc.scrollTop += from.first().top - sc.getBoundingClientRect().top - Math.max(60, (sc.clientHeight - span) / 2);
+      // Let the scroll event pass first: scrolling closes a mark's actions.
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const first = from.first(), last = to.last();
+      const fire = (el, type, x, y) => el.dispatchEvent(new (type === 'click' ? MouseEvent : PointerEvent)(type, {
+        pointerType: 'touch', pointerId: 7, isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true,
+      }));
+      const x0 = first.left + first.width / 2, y0 = first.top + first.height / 2;
+      const hit = document.elementFromPoint(x0, y0);
+      for (const t of ['pointerdown', 'pointerup', 'click']) fire(hit, t, x0, y0);
+      const h = document.querySelector('.tsel-handle.end');
+      // A tap on a mark opens the mark's actions instead.
+      if ((!h || !h.isConnected) && document.querySelector('#action-bar:not(.hidden) .action-head')) return 0;
+      if (!h || !h.isConnected) {
+        throw new Error(`No selection handle after a tap on "${ws[0]}" (tool ${document.body.dataset.tool}, hit ${hit && hit.className}, `
+          + `marks here ${[...document.querySelectorAll('[data-anno]')].filter(el => { const r = el.getBoundingClientRect(); return x0 >= r.left && x0 <= r.right && y0 >= r.top && y0 <= r.bottom; }).length}, `
+          + `at ${Math.round(x0)},${Math.round(y0)} in ${innerWidth}x${innerHeight}, body ${document.body.className})`);
+      }
+      const hr = h.getBoundingClientRect();
+      const hx = hr.left + hr.width / 2, hy = hr.top + hr.height / 2;
+      const tx = last.right - 1, ty = last.top + last.height / 2;
+      fire(h, 'pointerdown', hx, hy);
+      for (let i = 1; i <= 8; i++) fire(h, 'pointermove', hx + (tx - hx) * i / 8, hy + (ty - hy) * i / 8);
+      for (const t of ['pointerup', 'click']) fire(h, t, tx, ty);
+      return document.querySelectorAll('.tsel-rect').length;
+    },
     // Server copy of the vault, optionally filtered by kind.
     async serverItems(kind) {
       const items = [];

@@ -35,7 +35,7 @@ The platform features four fully implemented interactive lessons spanning physic
 
 ### 4. Reader
 *   *Path:* `reader.html`
-*   *Concept:* A PDF reader for papers and textbook chapters, built for iPad and Apple Pencil (the pen writes, fingers scroll and select). Select text or drag a region to highlight, comment, make a flashcard (equations are read into LaTeX by the vision model), queue an "explain this" follow-up, add a todo, or collect a question for journal club. Notes are Markdown plus Pencil ink blocks, linked across papers with `[[Title]]` and to exact passages with `[[@mark]]`; ink converts to LaTeX on demand and SymPy checks each derivation step. The Study view reviews due cards (FSRS) and the explanations waiting to be read. Everything syncs to your passkey account and works offline.
+*   *Concept:* A PDF reader for papers and textbook chapters, built for iPad and Apple Pencil (the pen writes, fingers scroll and select). Select text or drag a region to highlight, comment, make a flashcard (equations are read into LaTeX by the vision model), queue an "explain this" follow-up, add a todo, or collect a question for journal club. Notes are Markdown plus Pencil ink blocks, linked across papers with `[[Title]]` and to exact passages with `[[@mark]]`; ink converts to LaTeX on demand and SymPy checks each derivation step. The Study view reviews due cards (FSRS) and the explanations waiting to be read. On a phone the tools sit under the thumb and, with no Pencil, a finger draws; to select, tap a word and drag the handles, which snap to whole words. A dark theme (the ⋯ menu) follows the system setting until you choose. Everything syncs to your passkey account and works offline.
 
 ---
 
@@ -105,6 +105,13 @@ Bugs the tester finds are pinned by a deterministic browser suite (no LLM, AI ca
 
 ```bash
 npm run test:e2e        # tests/e2e/reader.e2e.mjs at iPad portrait size; needs Google Chrome
+```
+
+The reader's layout is checked in WebKit (Safari's engine) at iPhone, landscape iPhone, iPad and laptop sizes, in the light and dark themes. It fails on sideways overflow, controls off screen and tap targets under 40 px, and saves a screenshot of every screen to `tests/e2e/out/layout/`:
+
+```bash
+npx playwright-core install webkit   # once
+npm run test:layout
 ```
 
 ### Adding Lessons

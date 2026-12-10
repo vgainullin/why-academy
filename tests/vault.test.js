@@ -18,6 +18,8 @@ import {
   buildLinkIndex,
   notesForDoc,
   selectionRects,
+  annoPages,
+  annoRects,
   studyQueue,
   nextUpdatedAt,
 } from '../lib/vault/model.js';
@@ -61,12 +63,23 @@ function item(kind, data, extra = {}) {
 
 const stroke = id => ({ id, tool: 'pen', color: '#1f2937', width: 0.003, points: [0.1, 0.1, 0.5, 0.2, 0.2, 0.5] });
 
+describe('marks over a page break', () => {
+  const a = { data: { page: 3, rects: [[0, 0.9, 1, 0.02]], more: [{ page: 4, rects: [[0, 0.05, 0.5, 0.02]] }] } };
+  test('cover their own page and the next', () => {
+    assert.deepEqual(annoPages(a), [3, 4]);
+    assert.deepEqual(annoRects(a, 4), [[0, 0.05, 0.5, 0.02]]);
+    assert.deepEqual(annoRects(a, 5), []);
+    assert.deepEqual(annoPages({ data: { page: 2, rects: [] } }), [2]);
+  });
+});
+
 describe('vault item validation', () => {
   test('accepts every kind the client creates', () => {
     const items = [
       { id: DOC, kind: 'doc', updatedAt: 1, deleted: false, data: { title: 'Attention', filename: 'a.pdf', pages: 12, size: 1000 } },
       item('note', { title: 'Softmax', blocks: [{ id: newId(), type: 'md', text: 'see [[@x]]' }, { id: newId(), type: 'ink', aspect: 0.5, strokes: [stroke(newId())] }] }),
       item('anno', { docId: DOC, page: 3, type: 'highlight', rects: [[0.1, 0.2, 0.3, 0.02]], quote: 'scaled dot-product', color: 'yellow' }),
+      item('anno', { docId: DOC, page: 3, type: 'highlight', rects: [[0.1, 0.9, 0.3, 0.02]], more: [{ page: 4, rects: [[0.1, 0.05, 0.2, 0.02]] }], quote: 'over the break', color: 'yellow' }),
       { id: inkId(DOC, 3), kind: 'ink', updatedAt: 1, deleted: false, data: { docId: DOC, page: 3, strokes: [stroke(newId())], erased: [] } },
       item('card', { front: 'Why scale by sqrt(d_k)?', back: 'Keeps logits O(1)', docId: DOC, srs: { due: 0, state: 0 } }),
       item('task', { text: 'Explain layer norm', type: 'explain', status: 'open', docId: DOC }),
@@ -85,6 +98,7 @@ describe('vault item validation', () => {
   test('rejects bad shapes', () => {
     assert.ok(validateItem({ ...item('task', {}), kind: 'nope' }).error);
     assert.ok(validateItem(item('anno', { docId: 'short', page: 1, type: 'highlight', rects: [[0, 0, 1, 1]], quote: '', color: 'y' })).error);
+    assert.ok(validateItem(item('anno', { docId: DOC, page: 1, type: 'highlight', rects: [[0, 0, 1, 1]], more: [{ page: 2, rects: [] }], quote: '', color: 'y' })).error);
     assert.ok(validateItem({ id: 'bad id!', kind: 'task', updatedAt: 1, deleted: false, data: {} }).error);
     assert.ok(validateItem({ id: 'not-a-sha', kind: 'doc', updatedAt: 1, deleted: false, data: { title: '', filename: '', pages: 0, size: 0 } }).error);
   });

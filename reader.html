@@ -4,7 +4,9 @@
   <meta charset="UTF-8">
   <script src="lib/debug-recorder.js"></script>
   <script src="lib/pages-redirect.js"></script>
+  <script src="lib/theme.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
   <title>Why Academy — Reader</title>
   <link rel="icon" href="data:,">
   <meta name="description" content="Read papers with Apple Pencil, link notes across them, and turn what you mark into flashcards, follow-ups and explanations.">
@@ -30,6 +32,7 @@
         <summary class="btn-settings" title="Settings and account">&#8943;</summary>
         <div class="account-pop">
           <button id="settings-btn" class="btn-small" title="Settings">Settings</button>
+          <button id="theme-btn" class="btn-small" aria-pressed="false">Dark theme</button>
           <div id="user-info" class="hidden">
             <span id="user-name"></span>
             <button id="add-passkey-btn" class="btn-small" title="Register a passkey from another device">Add passkey</button>
@@ -80,8 +83,8 @@
           <p>Or use <strong>Add PDF</strong>. Mark passages with Apple Pencil, select text for actions, and drag a region around an equation to turn it into a card.</p>
           <ul class="howto">
             <li><strong>Pencil</strong> writes, highlights, erases or selects a region, depending on the tool.</li>
-            <li><strong>Fingers</strong> scroll, zoom and select text.</li>
-            <li><strong>Select text</strong> to highlight, comment, make a card, ask for an explanation, or add a follow-up.</li>
+            <li><strong>Fingers</strong> scroll, zoom and select text. With no Pencil, a finger draws with the drawing tools.</li>
+            <li><strong>Select text</strong> to highlight, comment, make a card or ask for an explanation. On a phone, tap a word, then drag the handles.</li>
             <li><strong>[[links]]</strong> in notes connect ideas across papers.</li>
           </ul>
         </div>
@@ -89,7 +92,7 @@
 
       <section id="view-doc" class="view hidden">
         <div class="doc-toolbar" role="toolbar" aria-label="Reading tools">
-          <div class="tool-group">
+          <div class="tool-group history-group">
             <button class="icon-btn" data-history="undo" title="Undo (Cmd+Z, two-finger tap)" aria-label="Undo" disabled>&#8630;</button>
             <button class="icon-btn" data-history="redo" title="Redo (Shift+Cmd+Z, three-finger tap)" aria-label="Redo" disabled>&#8631;</button>
           </div>
@@ -106,7 +109,7 @@
           <div class="tool-group page-indicator">
             <input id="page-input" type="number" min="1" value="1" aria-label="Page"> <span id="page-count"></span>
           </div>
-          <div class="tool-group">
+          <div class="tool-group zoom-group">
             <button class="icon-btn" id="zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
             <button class="btn-small" id="zoom-fit" title="Fit width">Fit</button>
             <button class="icon-btn" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
@@ -217,12 +220,6 @@
         </label>
         <p class="settings-hint">Get a key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. The key is stored only in your browser's localStorage and sent directly to OpenRouter.</p>
       </div>
-
-      <p class="settings-section-label">Debugging</p>
-      <label class="settings-radio">
-        <input type="checkbox" id="settings-debug">
-        <span>Debug mode: a "Report bug" button that files an annotated screenshot and diagnostics as a GitHub issue</span>
-      </label>
 
       <div class="settings-actions">
         <button id="settings-cancel" class="btn btn-secondary">Cancel</button>

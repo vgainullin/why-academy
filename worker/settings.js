@@ -16,6 +16,7 @@ const PREF_KEYS = [
   'handwriteModel',
   'openrouterModel',
   'handwriteStrokeWidth',
+  'notebookServer',
 ];
 
 const Timestamp = z.number().int().nonnegative();

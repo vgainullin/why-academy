@@ -43,6 +43,9 @@ for (const [device, opts] of Object.entries(DEVICES)) {
     // A stored profile: WebKit cannot keep PDFs (blobs) in IndexedDB in a throwaway one.
     const ctx = await webkit.launchPersistentContext(mkdtempSync(join(tmpdir(), 'why-layout-')), { ...opts, colorScheme: theme });
     await ctx.addInitScript(kit);
+    // A GPU notebook server, so the Jupyter button takes its place in the toolbar.
+    await ctx.addInitScript(() => localStorage.setItem('notebookServer', 'https://notebook.example.com'));
+    await ctx.route('https://notebook.example.com/**', route => route.fulfill({ body: 'notebook' }));
     // WebKit will not store a Secure cookie for http://localhost, so the session goes on each API call.
     // It also hides a Blob body from the proxy; the only PUT with one is the fixture upload.
     await ctx.route(B + '/api/**', async route => route.fulfill({ response: await route.fetch({ postData: route.request().postDataBuffer() ?? (route.request().method() === 'PUT' ? readFileSync(FIXTURE) : undefined), headers: { ...route.request().headers(), cookie: '__Host-wa_session=' + token } }) }));
@@ -292,6 +295,17 @@ for (const [device, opts] of Object.entries(DEVICES)) {
       await page.waitForSelector('#doc-notebook:not(.hidden)');
       await screen('notebook');
       await page.click('#toggle-notebook');
+
+      // With a GPU notebook server set, the ⋯ menu opens this paper in Jupyter.
+      await page.click('#account-menu summary');
+      await page.waitForSelector('#open-jupyter:not(.hidden)');
+      await screen('jupyter-menu');
+      const [tab] = await Promise.all([ctx.waitForEvent('page'), page.click('#open-jupyter')]);
+      await tab.waitForLoadState();
+      const opened = new URL(tab.url());
+      check(`${tag}: Open in Jupyter opens the paper's notebook`, opened.origin === 'https://notebook.example.com' && opened.pathname === '/why/open' && /^[0-9a-f]{64}$/.test(opened.searchParams.get('doc')), tab.url().slice(0, 120));
+      await tab.close();
+      if (await page.isVisible('#open-jupyter')) await page.click('#account-menu summary');
 
       await openSidebar();
       await page.click('#open-study');

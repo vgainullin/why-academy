@@ -137,6 +137,18 @@ A quick tunnel gets a new URL each time it starts. For an address that survives 
 
 The CLI's login can expire on a machine nobody uses interactively. `claude setup-token` makes a long-lived token for that case; give it to the bridge as `CLAUDE_CODE_OAUTH_TOKEN`.
 
+### Optional: a GPU notebook on your own machine
+
+The reader can open a Jupyter notebook for the paper you are reading, running on a machine you own (with its GPU). `scripts/gpu_notebook/setup.sh` sets it up on Linux: JupyterLab and PyTorch in their own venv, bound to 127.0.0.1, reached only through a Cloudflare named tunnel at a fixed hostname (default `notebook.openrnd.dev`), guarded by Cloudflare Access and a Jupyter password. Both run as systemd user services.
+
+```bash
+scripts/gpu_notebook/setup.sh install   # venv, JupyterLab, torch (NO_TORCH=1 skips), password, service
+scripts/gpu_notebook/setup.sh tunnel    # cloudflared login, tunnel, DNS; then add the Access application it describes
+scripts/gpu_notebook/setup.sh start     # starts both; stops the tunnel again if the hostname is not behind Access
+```
+
+Then in Settings set GPU notebook to `https://notebook.openrnd.dev`. The ⋯ menu of an open paper gets **Open in Jupyter**, which opens `<server>/why/open` in a new tab: a small server extension (`scripts/gpu_notebook/why_jupyter.py`) makes `why-reader/<title>-<id>.ipynb` the first time (title, a link back to the paper, a GPU check) and opens it in JupyterLab. `setup.sh status`, `check`, `logs` and `stop` help later.
+
 ### LLM feature testing
 
 `scripts/feature_test.sh` starts an isolated server (its own D1/R2 state, a seeded account, a fixture paper) and lets a headless Claude test a page in a real browser through Playwright MCP. The tester follows a charter (`.claude/skills/feature-test/charters/<area>.md`), checks results on the server as well as on screen, does an exploratory pass as the charter's persona, and writes a bug list with UX feedback. It has no shell or file tools, only the browser.

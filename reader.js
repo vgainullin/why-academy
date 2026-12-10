@@ -1226,6 +1226,25 @@ async function ensurePaperNotebook(docId) {
   });
 }
 
+// Jupyter on the user's GPU machine (scripts/gpu_notebook): the ⋯ menu offers
+// it while a paper is open and Settings has a server; it opens that paper's
+// notebook in a new tab. (The reading toolbar has no room left on iPad.)
+// The server makes the notebook the first time; its login comes first.
+function syncJupyterButton() {
+  $('#open-jupyter').classList.toggle('hidden', !C.notebookServer() || state.view !== 'doc' || !state.docId);
+}
+
+function jupyterUrl(docId) {
+  const doc = store.get(docId);
+  const q = new URLSearchParams({
+    doc: docId,
+    title: (doc && doc.data.title) || '',
+    back: location.origin + location.pathname + '#doc=' + docId,
+  });
+  if (doc && doc.data.authors) q.set('authors', doc.data.authors.slice(0, 300));
+  return C.notebookServer() + '/why/open?' + q;
+}
+
 async function applyNotebook() {
   const pane = $('#doc-notebook');
   pane.classList.toggle('hidden', !state.notebookOpen);
@@ -3156,6 +3175,11 @@ function wire() {
   $('#doc-thread').addEventListener('scroll', e => {
     if (Math.abs(e.currentTarget.scrollTop - threadTop) > 2) threadFollow = false;
   }, { passive: true });
+  $('#account-menu').addEventListener('toggle', syncJupyterButton);
+  $('#open-jupyter').addEventListener('click', () => {
+    // Opened in the click itself, so Safari does not block it as a popup.
+    if (state.docId && C.notebookServer()) window.open(jupyterUrl(state.docId), '_blank', 'noopener');
+  });
   $('#toggle-notebook').addEventListener('click', () => {
     state.notebookOpen = !state.notebookOpen;
     localStorage.setItem('reader.notebook', state.notebookOpen ? '1' : '0');

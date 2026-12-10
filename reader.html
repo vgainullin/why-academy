@@ -31,6 +31,7 @@
       <details id="account-menu" class="account-menu">
         <summary class="btn-settings" title="Settings and account">&#8943;</summary>
         <div class="account-pop">
+          <button id="open-jupyter" class="btn-small hidden" title="This paper's notebook on your GPU server, in a new tab">Open in Jupyter</button>
           <button id="settings-btn" class="btn-small" title="Settings">Settings</button>
           <button id="theme-btn" class="btn-small" aria-pressed="false">Dark theme</button>
           <div id="user-info" class="hidden">
@@ -221,6 +222,15 @@
           <input type="text" id="settings-openrouter-model" placeholder="provider/model-id">
         </label>
         <p class="settings-hint">Get a key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. The key is stored only in your browser's localStorage and sent directly to OpenRouter.</p>
+      </div>
+
+      <p class="settings-section-label">GPU notebook (Jupyter on your own machine)</p>
+      <div class="settings-group">
+        <label>
+          Server address
+          <input type="url" id="settings-notebook-server" placeholder="https://notebook.example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <p class="settings-hint">Set up with <code>scripts/gpu_notebook/setup.sh</code>. Then the &#8943; menu has Open in Jupyter: a notebook for the paper you are reading. Leave empty to hide it.</p>
       </div>
 
       <div class="settings-actions">

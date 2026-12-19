@@ -34,7 +34,7 @@ start_isolated_server() {
 
   # The seeded account is a trusted tester (bug reports); no GitHub token, so
   # filing stops before reaching GitHub.
-  _wrangler dev --port "$PORT" --local-protocol "${SERVER_PROTOCOL:-http}" --local-upstream "localhost:$PORT" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
+  _wrangler dev --port "$PORT" --local-protocol "${SERVER_PROTOCOL:-http}" --local-upstream "${LOCAL_UPSTREAM:-localhost:$PORT}" --persist-to "$dir/state" --var ALLOWED_USERS:feature-tester > "$dir/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     grep -q "Ready on" "$dir/server.log" && break

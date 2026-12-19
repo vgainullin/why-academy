@@ -5,13 +5,12 @@
 // site's origin, sessions use a first-party HttpOnly cookie.
 //
 // Endpoints:
-//   POST   /api/auth/register/options  - start creating an account (passkey)
-//   POST   /api/auth/register/verify   - finish it; sets the session cookie
-//   POST   /api/auth/login/options     - start passkey sign-in
+//   POST   /api/auth/register          - new account from email + password; sets the session cookie
+//   POST   /api/auth/login             - email + password sign-in; sets the session cookie
+//   POST   /api/account/password       - signed in: set or change email + password
+//   POST   /api/auth/login/options     - start passkey sign-in (accounts made before passwords)
 //   POST   /api/auth/login/verify      - finish it; sets the session cookie
 //   POST   /api/auth/logout            - end the current session
-//   POST   /api/passkeys/options       - signed in: add a passkey (another device)
-//   POST   /api/passkeys/verify
 //   GET    /api/me                     - current user, or 401
 //   GET    /api/settings               - synced settings document
 //   PUT    /api/settings               - replace settings (optimistic concurrency)
@@ -30,15 +29,12 @@
 import { json, readJson, isSameOrigin, clientIp } from './http.js';
 import {
   PasskeyError,
-  registrationOptions,
-  verifyRegistration,
+  cleanDisplayName,
   authenticationOptions,
   verifyAuthentication,
   deleteExpiredChallenges,
-  createSignInCode,
-  createAccountWithoutPasskey,
-  consumeSignInCode,
 } from './passkeys.js';
+import { PasswordError, registerWithPassword, signInWithPassword, setPassword } from './passwords.js';
 import { createSession, getSession, destroySession, deleteExpiredSessions } from './sessions.js';
 import { SettingsSchema, MAX_SETTINGS_BYTES, getSettings, putSettings } from './settings.js';
 import { submitFeedback, isUserAllowed } from './feedback.js';
@@ -93,16 +89,12 @@ export default {
 
       const route = request.method + ' ' + url.pathname;
       switch (route) {
-        case 'POST /api/auth/register/options': return await handleRegisterOptions(request, env);
-        case 'POST /api/auth/register/verify': return await handleRegisterVerify(request, env);
-        case 'POST /api/auth/register/nopasskey': return await handleRegisterNoPasskey(request, env);
+        case 'POST /api/auth/register': return await handlePasswordRegister(request, env);
+        case 'POST /api/auth/login': return await handlePasswordLogin(request, env);
+        case 'POST /api/account/password': return await withSession(request, env, handleSetPassword);
         case 'POST /api/auth/login/options': return await handleLoginOptions(request, env);
         case 'POST /api/auth/login/verify': return await handleLoginVerify(request, env);
-        case 'POST /api/auth/code': return await withSession(request, env, handleNewCode);
-        case 'POST /api/auth/code/redeem': return await handleRedeemCode(request, env);
         case 'POST /api/auth/logout': return await handleLogout(request, env);
-        case 'POST /api/passkeys/options': return await withSession(request, env, handleAddPasskeyOptions);
-        case 'POST /api/passkeys/verify': return await withSession(request, env, handleAddPasskeyVerify);
         case 'GET /api/me': return await withSession(request, env, handleMe);
         case 'GET /api/settings': return await withSession(request, env, handleGetSettings);
         case 'PUT /api/settings': return await withSession(request, env, handlePutSettings);
@@ -113,7 +105,7 @@ export default {
         default: return json({ error: 'Not found' }, 404);
       }
     } catch (e) {
-      if (e instanceof PasskeyError) return json({ error: e.message }, 400);
+      if (e instanceof PasskeyError || e instanceof PasswordError) return json({ error: e.message }, 400);
       console.error('Worker error:', e);
       return json({ error: 'Internal error' }, 500);
     }
@@ -135,12 +127,12 @@ async function withSession(request, env, handler) {
 }
 
 async function publicUser(user, env) {
-  // hasPasskey false: the client warns before a sign-out that would lock the account out.
-  const passkey = await env.DB.prepare('SELECT 1 FROM passkeys WHERE account_id = ? LIMIT 1').bind(user.id).first();
+  // hasPassword false (an older passkey account): the client asks for one before sign-out.
+  const row = await env.DB.prepare('SELECT email, password_hash FROM accounts WHERE id = ?').bind(user.id).first();
   return {
-    user: { id: user.id, displayName: user.displayName },
+    user: { id: user.id, displayName: user.displayName, email: row ? row.email : null },
     isAllowlisted: isUserAllowed(user.id, env.ALLOWED_USERS),
-    hasPasskey: !!passkey,
+    hasPassword: !!(row && row.password_hash),
   };
 }
 
@@ -158,29 +150,38 @@ async function signedIn(request, env, account) {
   return json(await publicUser(account, env), 200, { 'Set-Cookie': cookie });
 }
 
-async function handleRegisterOptions(request, env) {
+// Per IP, and per email so one address cannot be guessed at from many IPs.
+async function passwordRequest(request, env) {
   const limited = await rateLimitAuth(request, env);
-  if (limited) return limited;
+  if (limited) return { error: limited };
   const { body, error } = await readJson(request, MAX_AUTH_BYTES);
-  if (error) return error;
-  return json(await registrationOptions(request, env.DB, { displayName: body && body.displayName }));
+  if (error) return { error };
+  const email = body && typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
+  const { success } = await env.AUTH_LIMITER.limit({ key: 'email:' + email });
+  if (!success) return { error: json({ error: 'Too many attempts, try again in a minute' }, 429) };
+  return { body: body || {} };
 }
 
-async function handleRegisterVerify(request, env) {
-  const limited = await rateLimitAuth(request, env);
-  if (limited) return limited;
-  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+async function handlePasswordRegister(request, env) {
+  const { body, error } = await passwordRequest(request, env);
   if (error) return error;
-  const account = await verifyRegistration(request, env.DB, { credential: body && body.credential, displayName: body ? body.displayName : undefined });
+  const displayName = cleanDisplayName(String(body.email || '').split('@')[0]);
+  return signedIn(request, env, await registerWithPassword(env.DB, { email: body.email, password: body.password, displayName }));
+}
+
+async function handlePasswordLogin(request, env) {
+  const { body, error } = await passwordRequest(request, env);
+  if (error) return error;
+  const account = await signInWithPassword(env.DB, body);
+  if (!account) return json({ error: 'Wrong email or password' }, 400);
   return signedIn(request, env, account);
 }
 
-async function handleRegisterNoPasskey(request, env) {
-  const limited = await rateLimitAuth(request, env);
-  if (limited) return limited;
-  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
+async function handleSetPassword(request, env, user) {
+  const { body, error } = await passwordRequest(request, env);
   if (error) return error;
-  return signedIn(request, env, await createAccountWithoutPasskey(env.DB, body && body.displayName));
+  await setPassword(env.DB, user.id, body);
+  return json(await publicUser(user, env));
 }
 
 async function handleLoginOptions(request, env) {
@@ -196,33 +197,6 @@ async function handleLoginVerify(request, env) {
   if (error) return error;
   const account = await verifyAuthentication(request, env.DB, { credential: body && body.credential });
   return signedIn(request, env, account);
-}
-
-async function handleAddPasskeyOptions(request, env, user) {
-  return json(await registrationOptions(request, env.DB, { account: user }));
-}
-
-async function handleAddPasskeyVerify(request, env, user) {
-  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
-  if (error) return error;
-  await verifyRegistration(request, env.DB, { account: user, credential: body && body.credential });
-  return json({ ok: true });
-}
-
-async function handleNewCode(request, env, user) {
-  return json({ code: await createSignInCode(env.DB, user.id) });
-}
-
-async function handleRedeemCode(request, env) {
-  const limited = await rateLimitAuth(request, env);
-  if (limited) return limited;
-  const { body, error } = await readJson(request, MAX_AUTH_BYTES);
-  if (error) return error;
-  const accountId = await consumeSignInCode(env.DB, body && body.code);
-  if (!accountId) return json({ error: 'Code not valid or expired' }, 400);
-  const account = await env.DB.prepare('SELECT id, display_name FROM accounts WHERE id = ?').bind(accountId).first();
-  if (!account) return json({ error: 'Code not valid or expired' }, 400);
-  return signedIn(request, env, { id: account.id, displayName: account.display_name });
 }
 
 async function handleLogout(request, env) {

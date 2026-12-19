@@ -1925,4 +1925,5 @@ main {
 .auth-hint, .auth-status { margin: 0; font-size: 0.85rem; opacity: 0.75; }
 .auth-status { min-height: 1.2em; }
 .auth-status.error { color: var(--error); opacity: 1; }
-.auth-code { margin: 0; font-size: 2rem; font-family: monospace; letter-spacing: 0.1em; text-align: center; user-select: all; }
+/* The form's fields and button lay out as the dialog's own children. */
+.auth-dialog form { display: contents; }

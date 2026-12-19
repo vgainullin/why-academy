@@ -4,15 +4,13 @@ One Cloudflare Worker serves the whole site and its API. Static files come from 
 
 ## Accounts
 
-- **Passkeys (WebAuthn), no identity provider.** "Create account" makes a discoverable passkey in the device or password manager (iCloud Keychain, Google Password Manager, 1Password, ...). "Sign in" uses it without a username. The Worker verifies it with `@simplewebauthn/server` and sets a session cookie. Page scripts never hold a token.
-- **Ceremonies:** each one is `options` then `verify`. The challenge is stored in D1, single use, with a 5-minute TTL. User verification (biometric or device PIN) is required. Origin and RP ID must match the host that served the request.
-- **Relying party = hostname.** Passkeys made on `why-academy.gainullin.workers.dev` do not work on any other host, including `localhost` or a future custom domain.
-- **More devices:** passkeys usually sync within one ecosystem. For a device outside it, sign in on a device that has the passkey and click "Add passkey". Cross-device sign-in by phone QR also works.
-- **Recovery:** none beyond your passkeys. If every passkey for an account is lost, the account is unreachable.
+- **Email + password, no identity provider.** "Create account" and "Sign in" take an email and a password (8 characters or more), the same on every device and address. The password is stored as salted PBKDF2-SHA256 (100,000 iterations, the Workers cap). The Worker sets a session cookie; page scripts never hold a token. ⋯ → "Email and password" changes them and asks for the current password.
+- **Older passkey accounts:** accounts made before passwords sign in with their passkey at `why-academy.gainullin.workers.dev` (a passkey only works on the host where it was made), then set an email and password. Only passkey sign-in remains; no new passkeys are made.
+- **Recovery:** none. There is no email sending, so a forgotten password cannot be reset from the site.
 - **Session cookie:** `__Host-wa_session` is `HttpOnly; Secure; SameSite=Lax`. It holds 256 random bits. D1 stores only the token's SHA-256, so a leaked database contains no usable sessions. Sessions last 30 days and renew when used in their second half. Logout deletes the row. A daily cron removes expired rows.
 - **CSRF:** `SameSite=Lax`, plus every non-GET request must carry an `Origin` header equal to the site's origin.
 - **Who can sign up:** anyone. `ALLOWED_USERS` in `wrangler.toml` lists the account ids allowed to submit feedback. `/api/me` returns your id, which also shows as a tooltip on your name in the header.
-- **Rate limits:** passkey requests are limited to 20/min per IP (each ceremony is 2 requests). Settings writes are limited to 60/min per account. Feedback is limited to 20/hour per account (KV).
+- **Rate limits:** sign-in requests are limited to 20/min per IP and 20/min per email. Settings writes are limited to 60/min per account. Feedback is limited to 20/hour per account (KV).
 
 ## Settings sync
 
@@ -45,9 +43,10 @@ AI actions (equation to LaTeX, explanations, card drafts, handwriting to text) c
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/auth/register/options`, `.../verify` | none | create account + passkey, then session |
-| `POST /api/auth/login/options`, `.../verify` | passkey | create session |
-| `POST /api/passkeys/options`, `.../verify` | session | add a passkey to the current account |
+| `POST /api/auth/register` | none | create account from email + password, then session |
+| `POST /api/auth/login` | email + password | create session |
+| `POST /api/auth/login/options`, `.../verify` | passkey | create session (older accounts) |
+| `POST /api/account/password` | session | set or change email + password |
 | `POST /api/auth/logout` | session | end session |
 | `GET /api/me` | session | current user + feedback allowlist flag |
 | `GET /api/settings` | session | synced settings |

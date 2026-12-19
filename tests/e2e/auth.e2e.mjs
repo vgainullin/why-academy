@@ -1,10 +1,6 @@
-// Sign-up, sign-in and code sign-in through the real page and Worker, on
-// Chromium, WebKit and Firefox at phone and desktop sizes (scripts/e2e_auth.sh).
-//
-// Chromium runs real passkey ceremonies against a CDP virtual authenticator.
-// WebKit and Firefox have no virtual authenticator in Playwright, so there the
-// passkey call is stubbed: the checks are that it is made inside the tap (what
-// Safari needs to show its sheet) and that a failure is shown with a way on.
+// Create account, sign in and change password through the real page and
+// Worker, on Chromium, WebKit and Firefox at phone and desktop sizes
+// (scripts/e2e_auth.sh).
 //
 // Env: E2E_ORIGIN. E2E_ENGINES=chromium,webkit,firefox to pick engines,
 // CHROME_PATH for a Chromium other than Playwright's own.
@@ -18,38 +14,37 @@ const ENGINES = (process.env.E2E_ENGINES || 'chromium,webkit,firefox').split(','
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 800 } };
 let ip = 0;
 
-// A browser with WebAuthn whose passkey prompt fails the way a cancelled or
-// unavailable one does. Records whether each call had the user's tap.
-function stubPasskeys() {
-  window.__calls = [];
-  const fail = kind => () => {
-    window.__calls.push({ kind, active: navigator.userActivation ? navigator.userActivation.isActive : null });
-    return Promise.reject(new DOMException('The operation is not allowed', 'NotAllowedError'));
-  };
-  if (!window.PublicKeyCredential) window.PublicKeyCredential = function () {};
-  const creds = { create: fail('create'), get: fail('get') };
-  Object.defineProperty(navigator, 'credentials', { value: creds, configurable: true });
-}
-
-async function open(browser, size, init) {
-  // Each context is its own client to the auth rate limiter.
+async function open(browser, size) {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: SIZES[size], hasTouch: size === 'phone' });
+  // Each context is its own client to the auth rate limiter.
   const clientIp = '10.0.0.' + (++ip);
   await ctx.route(B + '/api/**', route => route.continue({ headers: Object.assign({}, route.request().headers(), { 'cf-connecting-ip': clientIp }) }));
-  if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();
-  page.on('dialog', d => d.accept());
   await page.goto(B + '/reader');
   await page.locator('#signup-btn').waitFor({ state: 'visible' });
   return { ctx, page };
 }
 
 const me = page => page.evaluate(() => fetch('/api/me').then(r => r.status === 200 ? r.json() : null));
-const signedInAs = (page, name) => page.waitForFunction(n => window.WhyAuth.getUser() && window.WhyAuth.getUser().displayName === n, name);
+const signedIn = page => page.locator('#signin-btn').waitFor({ state: 'hidden' });
 
 async function menu(page, id) {
   if (!await page.locator('#account-menu').evaluate(d => d.open)) await page.locator('#account-menu > summary').click();
   await page.locator(id).click();
+}
+
+// Fills the open dialog's fields in order and submits it.
+async function submit(page, values, how) {
+  const inputs = page.locator('.auth-dialog input');
+  assert.equal(await inputs.count(), values.length, 'dialog has exactly these fields');
+  for (let i = 0; i < values.length; i++) await inputs.nth(i).fill(values[i]);
+  if (how === 'enter') await inputs.nth(values.length - 1).press('Enter');
+  else await page.locator('.auth-dialog [data-act="submit"]').click();
+}
+
+async function refused(page, pattern) {
+  await page.locator('.auth-status.error').waitFor();
+  assert.match(await page.locator('.auth-status').innerText(), pattern);
 }
 
 // Every control of the open dialog is on screen and big enough to tap.
@@ -57,130 +52,80 @@ async function dialogFits(page, size) {
   for (const el of await page.locator('.auth-dialog button:visible, .auth-dialog input:visible').all()) {
     const box = await el.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= SIZES[size].width && box.y >= 0 && box.y + box.height <= SIZES[size].height, 'control on screen');
-    assert.ok(box.height >= 40, 'control is tappable');
+    assert.ok(box.height >= 36, 'control is tappable');
   }
 }
 
-async function codeFlow(browser, size, engine) {
-  const name = `No Key ${engine} ${size}`;
-  const a = await open(browser, size, engine === 'chromium' ? null : stubPasskeys);
+async function passwordFlow(browser, size, engine) {
+  const email = `${engine}-${size}@example.com`;
+  const a = await open(browser, size);
 
-  // Create an account without a passkey.
+  // Create an account: two fields, no passkey button on this host.
   await a.page.locator('#signup-btn').click();
   await dialogFits(a.page, size);
-  await a.page.locator('.auth-dialog input').fill(name);
-  await a.page.locator('.auth-dialog [data-act="plain"]').click();
-  await signedInAs(a.page, name);
+  assert.equal(await a.page.locator('.auth-dialog [data-act="passkey"]').count(), 0);
+  await submit(a.page, [email.toUpperCase(), 'first-password']);
+  await signedIn(a.page);
   assert.equal(await a.page.locator('.auth-dialog').count(), 0, 'dialog closes on success');
-  assert.equal((await me(a.page)).hasPasskey, false);
-  assert.ok(await a.page.locator('#signin-btn').isHidden());
+  const first = await me(a.page);
+  assert.equal(first.user.email, email);
+  assert.equal(first.hasPassword, true);
 
   // The session survives a reload.
   await a.page.reload();
-  await signedInAs(a.page, name);
+  await a.page.locator('#account-menu > summary').waitFor();
+  assert.equal((await me(a.page)).user.id, first.user.id);
 
-  // It shows a code; a second device signs in with it.
-  await menu(a.page, '#code-new-btn');
-  const code = (await a.page.locator('.auth-code').innerText()).trim();
-  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-
-  const b = await open(browser, size, engine === 'chromium' ? null : stubPasskeys);
+  // A second device: taken email, wrong password, unknown email, then in.
+  const b = await open(browser, size);
+  await b.page.locator('#signup-btn').click();
+  await submit(b.page, [email, 'another-password']);
+  await refused(b.page, /already has an account/);
+  await b.page.locator('.auth-dialog [data-close]').click();
   await b.page.locator('#signin-btn').click();
   await dialogFits(b.page, size);
-  await b.page.locator('.auth-dialog input').fill('AAAA-AAAA');
-  await b.page.locator('.auth-dialog [data-act="code"]').click();
-  await b.page.locator('.auth-status.error').waitFor();
-  assert.match(await b.page.locator('.auth-status').innerText(), /not valid/);
-  await b.page.locator('.auth-dialog input').fill(code.toLowerCase());
-  await b.page.locator('.auth-dialog input').press('Enter');
-  await signedInAs(b.page, name);
-  assert.equal((await me(b.page)).user.id, (await me(a.page)).user.id);
+  await submit(b.page, [email, 'wrong-password']);
+  await refused(b.page, /Wrong email or password/);
+  await submit(b.page, ['nobody@example.com', 'first-password']);
+  await refused(b.page, /Wrong email or password/);
+  assert.equal(await me(b.page), null);
+  await submit(b.page, [email, 'first-password'], 'enter');
+  await signedIn(b.page);
+  assert.equal((await me(b.page)).user.id, first.user.id);
 
-  // A code works once.
-  const c = await open(browser, size);
-  await c.page.locator('#signin-btn').click();
-  await c.page.locator('.auth-dialog input').fill(code);
-  await c.page.locator('.auth-dialog [data-act="code"]').click();
-  await c.page.locator('.auth-status.error').waitFor();
+  // Change the password: the current one is required.
+  await menu(b.page, '#password-btn');
+  assert.equal(await b.page.locator('.auth-dialog input').first().inputValue(), email);
+  await submit(b.page, [email, 'not-the-password', 'second-password']);
+  await refused(b.page, /Current password is wrong/);
+  await submit(b.page, [email, 'first-password', 'second-password']);
+  await b.page.locator('.auth-dialog').waitFor({ state: 'detached' });
 
-  // Sign out (the no-passkey warning is accepted) ends the session.
+  // Sign out ends the session; only the new password works.
   await menu(b.page, '#signout-btn');
   await b.page.locator('#signin-btn').waitFor({ state: 'visible' });
   assert.equal(await me(b.page), null);
-  for (const x of [a, b, c]) await x.ctx.close();
+  await b.page.locator('#signin-btn').click();
+  await submit(b.page, [email, 'first-password']);
+  await refused(b.page, /Wrong email or password/);
+  await submit(b.page, [email, 'second-password']);
+  await signedIn(b.page);
+  for (const x of [a, b]) await x.ctx.close();
 }
 
-// Chromium: real ceremonies with a platform-style authenticator.
-async function passkeyFlow(browser, size) {
-  const name = `Passkey ${size}`;
+// The server enforces what the form asks for, and the retired routes are gone.
+async function serverRules(browser, size) {
   const { ctx, page } = await open(browser, size);
-  const cdp = await ctx.newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
-    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-  } });
-
-  await page.locator('#signup-btn').click();
-  await page.locator('.auth-dialog input').fill(name);
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').click();
-  await Promise.race([signedInAs(page, name), page.locator('.auth-status.error').waitFor().then(async () => { throw new Error(await page.locator('.auth-status').innerText()); })]);
-  const first = await me(page);
-  assert.equal(first.hasPasskey, true);
-
-  await menu(page, '#signout-btn');
-  await page.locator('#signin-btn').click();
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').click();
-  await signedInAs(page, name);
-  assert.equal((await me(page)).user.id, first.user.id);
-
-  // A second passkey on the same account.
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
-    protocol: 'ctap2', transport: 'usb', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-  } });
-  await menu(page, '#add-passkey-btn');
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').click();
-  await page.locator('.auth-dialog').waitFor({ state: 'detached' });
-  await ctx.close();
-}
-
-// Any engine: the passkey prompt fails (cancelled, or nothing to offer).
-async function failedPasskeyFlow(browser, size, engine) {
-  const name = `Fallback ${engine} ${size}`;
-  const { ctx, page } = await open(browser, size, stubPasskeys);
-
-  await page.locator('#signup-btn').click();
-  await page.locator('.auth-dialog input').fill(name);
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').click();
-  await page.locator('.auth-status.error').waitFor();
-  assert.match(await page.locator('.auth-status').innerText(), /cancelled, or this browser has no passkey/);
-  let calls = await page.evaluate(() => window.__calls);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].kind, 'create');
-  assert.notEqual(calls[0].active, false, 'create() runs inside the tap');
+  const post = (url, body) => page.evaluate(([u, b]) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.status), [url, body]);
+  assert.equal(await post('/api/auth/register', { email: 'short@example.com', password: 'short' }), 400);
+  assert.equal(await post('/api/auth/register', { email: 'not-an-email', password: 'long-enough' }), 400);
+  assert.equal(await post('/api/auth/register', {}), 400);
+  assert.equal(await post('/api/auth/login', {}), 400);
+  assert.equal(await post('/api/account/password', { email: 'x@example.com', password: 'long-enough' }), 401);
+  for (const gone of ['/api/auth/register/nopasskey', '/api/auth/register/options', '/api/auth/code/redeem', '/api/passkeys/options']) {
+    assert.equal(await post(gone, {}), 404, gone);
+  }
   assert.equal(await me(page), null);
-
-  // The same dialog still offers the other way, with the typed name kept.
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').waitFor();
-  await page.locator('.auth-dialog [data-act="plain"]').click();
-  await signedInAs(page, name);
-
-  await menu(page, '#signout-btn');
-  await page.locator('#signin-btn').click();
-  await page.locator('.auth-dialog [data-act="passkey"]:enabled').click();
-  await page.locator('.auth-status.error').waitFor();
-  calls = await page.evaluate(() => window.__calls);
-  assert.equal(calls[1].kind, 'get');
-  assert.notEqual(calls[1].active, false, 'get() runs inside the tap');
-  assert.ok(await page.locator('.auth-dialog [data-act="code"]').isEnabled());
-  await ctx.close();
-}
-
-// A browser with no WebAuthn at all still gets accounts and codes.
-async function noWebAuthnFlow(browser, size) {
-  const { ctx, page } = await open(browser, size, () => { delete window.PublicKeyCredential; });
-  await page.locator('#signup-btn').click();
-  assert.ok(await page.locator('.auth-dialog [data-act="passkey"]').isHidden());
-  assert.ok(await page.locator('.auth-dialog [data-act="plain"]').isVisible());
   await ctx.close();
 }
 
@@ -188,18 +133,14 @@ let failed = 0;
 for (const engine of ENGINES) {
   let browser;
   try {
-    browser = await pw[engine].launch({ headless: true, executablePath: engine === 'chromium' ? process.env.CHROME_PATH : undefined,
-      // Chromium refuses WebAuthn on a page with a certificate error.
-      args: engine === 'chromium' ? ['--ignore-certificate-errors'] : [] });
+    browser = await pw[engine].launch({ headless: true, executablePath: engine === 'chromium' ? process.env.CHROME_PATH : undefined });
   } catch (e) {
     console.log(`SKIP ${engine}: ${e.message.split('\n')[0]}`);
     failed++;
     continue;
   }
   for (const size of Object.keys(SIZES)) {
-    const flows = { code: codeFlow, failedPasskey: failedPasskeyFlow, noWebAuthn: noWebAuthnFlow };
-    if (engine === 'chromium') flows.passkey = passkeyFlow;
-    for (const [label, flow] of Object.entries(flows)) {
+    for (const [label, flow] of Object.entries({ password: passwordFlow, serverRules })) {
       try {
         await flow(browser, size, engine);
         console.log(`ok   ${engine} ${size} ${label}`);

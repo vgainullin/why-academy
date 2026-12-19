@@ -14,7 +14,7 @@ The screenshots are from an iPhone; on an iPad or laptop the same tools sit in a
 
 ### 1. Sign in and add a paper
 
-Open the reader and tap **Create account** (a passkey: no email, no password). In Settings (⋯ menu), pick an AI backend: OpenRouter with your own API key, or your own endpoint (LM Studio, or Claude through the [bridge](#optional-claude-on-your-own-machine-as-the-ai-backend)). Then tap ☰ to open the library and **Add PDF**. The library also holds your notes, a search over papers, notes and highlights, and the **Study** entry.
+Open the reader and tap **Create account** (an email and a password, the same on every device). In Settings (⋯ menu), pick an AI backend: OpenRouter with your own API key, or your own endpoint (LM Studio, or Claude through the [bridge](#optional-claude-on-your-own-machine-as-the-ai-backend)). Then tap ☰ to open the library and **Add PDF**. The library also holds your notes, a search over papers, notes and highlights, and the **Study** entry.
 
 <img src="docs/reader/library.png" width="260" alt="Library with Study, papers and notes">
 
@@ -94,7 +94,7 @@ The platform features four fully implemented interactive lessons spanning physic
 *   **Code Editor:** CodeMirror for editing Python numerical scripts directly in the browser.
 *   **Real-time Handwriting Transcription (VLM):** Supports vision-language model integration (LM Studio for local models like `qwen2-vl-7b-instruct`, or CloudRouter API keys for cloud models) to transcribe handwritten mathematics on the canvas into LaTeX in real-time.
 *   **Symbolic Mathematics Engine:** **SymPy** running inside **Pyodide (WebAssembly Python)** completely client-side. Evaluates algebraic and calculus equivalence of derivations at a line-by-line level.
-*   **Performance Optimization:** Lazy-loads Pyodide and uses passkey accounts with no third-party auth script, remaining entirely **bfcache-friendly** (avoiding costly Python/SymPy reload overhead during back/forward navigation).
+*   **Performance Optimization:** Lazy-loads Pyodide and uses its own email and password accounts with no third-party auth script, remaining entirely **bfcache-friendly** (avoiding costly Python/SymPy reload overhead during back/forward navigation).
 
 ---
 
